@@ -17,10 +17,11 @@ struct State {
     toasted: Vec<(String, Instant)>,
     restarted: Option<Instant>,
     polled: Option<Instant>,
+    primed: bool, // the first poll's events are history, not news
 }
 
 static S: Mutex<State> = Mutex::new(State { attempts: VecDeque::new(), stage: String::new(), events: Vec::new(), last_at: 0,
-                                           toasted: Vec::new(), restarted: None, polled: None });
+                                           toasted: Vec::new(), restarted: None, polled: None, primed: false });
 
 fn st() -> std::sync::MutexGuard<'static, State> {
     S.lock().unwrap_or_else(|e| e.into_inner())
@@ -35,10 +36,13 @@ pub fn stream_up() -> bool {
     tcp_up(BASE_PORT)
 }
 
-/// The error for a host's `/info` answer, or None to carry on. `code` 0 = unreachable (or the helper's 502).
+/// The error for a host's `/info` answer, or None to carry on. `code` 0 = unreachable (or the helper's 502),
+/// with the transport error in `body["error"]`: refused = nothing listens (hosting off), anything else = network.
 pub fn precheck(code: u16, body: &Value, name: &str, shared: bool) -> Option<String> {
     match code {
-        0 | 502 => Some(format!("{name} isn't hosting right now. Turn on hosting there, or open Solinear on it.")),
+        0 | 502 if body["error"].as_str().is_some_and(|e| e.contains("refused")) =>
+            Some(format!("{name} isn't hosting right now. Turn on hosting there, or open Solinear on it.")),
+        0 | 502 => Some(format!("Couldn't reach {name} over the network. Check it's on and online, then try again.")),
         403 if shared => Some(format!("Your guest access to {name} has ended.")),
         403 => Some(format!("This account isn't allowed to use {name}.")),
         200 if body["stream"] == 0 => Some(format!("{name}'s streaming server isn't running. Open Solinear on {name} to restart it.")),
@@ -127,7 +131,8 @@ pub fn poll(app: &App) {
     let events: Vec<Value> = app.net_ref().raw_status().and_then(|v| v["events"].as_array().cloned()).unwrap_or_default();
     let (new, first) = {
         let mut s = st();
-        let first = s.last_at == 0 && s.events.is_empty();
+        let first = !s.primed;
+        s.primed = true;
         let new: Vec<Value> = fresh(&events, s.last_at).into_iter().cloned().collect();
         if let Some(at) = events.iter().filter_map(|e| e["at"].as_u64()).max() {
             s.last_at = s.last_at.max(at);
@@ -223,8 +228,11 @@ mod tests {
     #[test]
     fn precheck_maps_outcomes() {
         let ok = json!({"solinear": 1});
-        assert!(precheck(0, &Value::Null, "Den", false).unwrap().contains("isn't hosting"));
-        assert!(precheck(502, &Value::Null, "Den", false).unwrap().contains("isn't hosting"));
+        let refused = json!({"error": "dial tcp 100.1.2.3:57980: connect: connection refused"});
+        assert!(precheck(0, &refused, "Den", false).unwrap().contains("isn't hosting"));
+        assert!(precheck(502, &refused, "Den", false).unwrap().contains("isn't hosting"));
+        assert!(precheck(0, &json!({"error": "context deadline exceeded"}), "Den", false).unwrap().contains("Couldn't reach"));
+        assert!(precheck(0, &Value::Null, "Den", false).unwrap().contains("Couldn't reach"));
         assert_eq!(precheck(403, &ok, "Den", true).unwrap(), "Your guest access to Den has ended.");
         assert_eq!(precheck(403, &ok, "Den", false).unwrap(), "This account isn't allowed to use Den.");
         assert!(precheck(200, &json!({"stream": 0}), "Den", false).unwrap().contains("streaming server isn't running"));

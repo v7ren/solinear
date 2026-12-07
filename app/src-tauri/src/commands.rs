@@ -1148,7 +1148,8 @@ impl App {
         let net = &*self.net;
         let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
         self.stage(&ip, "Checking the PC is hosting");
-        let (code, body) = net.agent("GET", &ip, "/info", None, Duration::from_secs(8)).unwrap_or((0, Value::Null));
+        // 15 s: a cold relayed path can take several seconds to its first answer
+        let (code, body) = net.agent("GET", &ip, "/info", None, Duration::from_secs(15)).unwrap_or_else(|e| (0, json!({"error": e})));
         if let Some(e) = crate::diag::precheck(code, &body, name, shared) {
             return Self::fail(&e);
         }
