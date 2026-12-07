@@ -124,6 +124,7 @@ impl Hooks for HostHooks {
         let mut v = json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
                "ai_control": self.ai_allowed().0, "share": 1, "input": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
                "build": crate::updater::current(), "update": 1, "approve": self.app.approvals.ask() as u8});
+        v["stream"] = (crate::diag::stream_up() as u8).into();
         if self.agent_allowed() {
             v["agents"] = crate::acp::detect().iter().map(|a| json!({"id": a.id, "label": a.label})).collect();
         }
@@ -1120,12 +1121,37 @@ impl App {
 
     /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text}).
     fn stage(&self, ip: &str, text: &str) {
+        crate::diag::note_stage(text);
         self.emit("play-stage", json!({"ip": ip, "text": text}));
     }
 
+    pub fn diagnostics(self: &Arc<Self>) -> R {
+        Ok(Value::String(crate::diag::text(self)))
+    }
+
+    pub fn server_ref(&self) -> Arc<apollo::Server> {
+        self.server.clone()
+    }
+
     pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>) -> R {
+        crate::diag::begin();
+        let r = self.play_inner(ip, &name, screen);
+        crate::diag::record(&name, &match &r {
+            Ok(v) if v["ok"] == false => v["error"].as_str().unwrap_or("failed").to_string(),
+            Ok(_) => "ok".into(),
+            Err(e) => e.clone(),
+        });
+        r
+    }
+
+    fn play_inner(self: &Arc<Self>, ip: String, name: &str, screen: Option<String>) -> R {
         let net = &*self.net;
         let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
+        self.stage(&ip, "Checking the PC is hosting");
+        let (code, body) = net.agent("GET", &ip, "/info", None, Duration::from_secs(8)).unwrap_or((0, Value::Null));
+        if let Some(e) = crate::diag::precheck(code, &body, name, shared) {
+            return Self::fail(&e);
+        }
         let screen = screen.filter(|_| !shared); // a guest can't make the host switch screens
         if shared {
             // before anything reaches the host's streaming server: its owner is asked, up to a minute
@@ -1195,7 +1221,7 @@ impl App {
         let (child, ctl) = moonlight::stream(&addr, &opts, direct, self.line_handler(id)).map_err(err)?;
         let in_stream_toolbar = ctl.is_some();
         *slot = Some(Session {
-            id, ip, addr, name, os: info["os"].as_str().unwrap_or("windows").into(), screens,
+            id, ip, addr, name: name.to_string(), os: info["os"].as_str().unwrap_or("windows").into(), screens,
             current_screen: chosen.map(|c| c.id).unwrap_or_default(), opts, child, ctl,
             stage: in_stream_toolbar.then(|| "Opening the stream".to_string()),
             gaming: false, errored: false, tries: 0, shared,
@@ -1499,6 +1525,7 @@ commands! {
     advanced();
     save_advanced(adv: Value);
     play(ip: String, name: String, screen: Option<String>);
+    diagnostics();
     set_autostart(enabled: bool);
     session();
     disconnect();

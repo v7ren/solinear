@@ -260,6 +260,12 @@ fn service_state() -> String {
         .and_then(|l| l.split(':').nth(1)).and_then(|v| v.split_whitespace().next()).unwrap_or("").to_string()
 }
 
+/// For diagnostics: the Windows service's state number (4 = running), or why there is none.
+pub fn service_info() -> String {
+    if !service_mode() { return "not used (plain process)".into(); }
+    match service_state().as_str() { "" => "not installed".into(), "4" => "running".into(), "1" => "stopped".into(), n => format!("state {n}") }
+}
+
 fn service_install() -> io::Result<()> {
     let svc = store::bin().join("apollo/tools/sunshinesvc.exe");
     if !svc.exists() {
