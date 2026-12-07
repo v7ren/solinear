@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
@@ -36,17 +37,26 @@ var (
 type (
 	dialFunc  func(ctx context.Context, network, addr string) (net.Conn, error)
 	allowFunc func(remote net.Addr) bool
+	// eventFunc reports kind "denied" or "dial_failed" (err nil for denied); may be nil.
+	eventFunc func(kind string, remote net.Addr, err error)
 )
+
+func (f eventFunc) emit(kind string, remote net.Addr, err error) {
+	if f != nil {
+		f(kind, remote, err)
+	}
+}
 
 // ---- forwarding (plain net code, tested on loopback) ----
 
-func forwardTCP(ln net.Listener, dial dialFunc, target string, allow allowFunc) {
+func forwardTCP(ln net.Listener, dial dialFunc, target string, allow allowFunc, onEvent eventFunc) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		if allow != nil && !allow(c.RemoteAddr()) {
+			onEvent.emit("denied", c.RemoteAddr(), nil)
 			c.Close()
 			continue
 		}
@@ -55,6 +65,7 @@ func forwardTCP(ln net.Listener, dial dialFunc, target string, allow allowFunc) 
 			up, err := dial(ctx, "tcp", target)
 			cancel()
 			if err != nil {
+				onEvent.emit("dial_failed", c.RemoteAddr(), err)
 				c.Close()
 				return
 			}
@@ -71,7 +82,7 @@ func forwardTCP(ln net.Listener, dial dialFunc, target string, allow allowFunc) 
 
 // forwardUDP keeps one dialed socket per remote ip:port; replies go back to that remote.
 // A session dies after `idle` without a reply. Returns when pc is closed.
-func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc, idle time.Duration) {
+func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc, onEvent eventFunc, idle time.Duration) {
 	var mu sync.Mutex
 	sessions := map[string]net.Conn{}
 	defer func() {
@@ -88,6 +99,7 @@ func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc
 			return
 		}
 		if allow != nil && !allow(remote) {
+			onEvent.emit("denied", remote, nil) // the ring dedups per ip/port
 			continue
 		}
 		key := remote.String()
@@ -99,6 +111,7 @@ func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc
 			cancel()
 			if err != nil {
 				mu.Unlock()
+				onEvent.emit("dial_failed", remote, err)
 				continue
 			}
 			sessions[key] = c
@@ -261,6 +274,76 @@ type app struct {
 	whoisCache map[string]whoisEntry
 
 	pol policy
+
+	evMu   sync.Mutex
+	events []event
+	evLast map[string]int64 // "ip|port|kind" -> last recorded, for the 30 s dedup
+
+	whois func(ctx context.Context, ip string) (*apitype.WhoIsResponse, error) // nil: a.lc.WhoIs
+}
+
+// event is one failed connection attempt, shown in /status so a tester can tell why.
+type event struct {
+	At     int64  `json:"at"`
+	Kind   string `json:"kind"` // denied | dial_failed | whois_failed
+	Login  string `json:"login"`
+	Device string `json:"device"`
+	IP     string `json:"ip"`
+	Port   int    `json:"port"`
+	Error  string `json:"error"`
+}
+
+const maxEvents = 20
+
+func (a *app) record(kind, login, device, ip string, port int, err error) {
+	now := time.Now().Unix()
+	key := ip + "|" + strconv.Itoa(port) + "|" + kind
+	a.evMu.Lock()
+	defer a.evMu.Unlock()
+	if t, ok := a.evLast[key]; ok && now-t < 30 {
+		return
+	}
+	if a.evLast == nil || len(a.evLast) > 200 {
+		a.evLast = map[string]int64{}
+	}
+	a.evLast[key] = now
+	e := event{now, kind, login, device, ip, port, ""}
+	if err != nil {
+		e.Error = err.Error()
+	}
+	a.events = append(a.events, e)
+	if len(a.events) > maxEvents {
+		a.events = a.events[len(a.events)-maxEvents:]
+	}
+}
+
+func (a *app) eventList() []event {
+	a.evMu.Lock()
+	defer a.evMu.Unlock()
+	return append([]event{}, a.events...)
+}
+
+func ipOf(remote string) string {
+	if ap, err := netip.ParseAddrPort(remote); err == nil {
+		return ap.Addr().String()
+	}
+	return remote
+}
+
+// hostEvents records host-side failures on tailnet port p; who comes from the whois cache only.
+func (a *app) hostEvents(p int) eventFunc {
+	return func(kind string, remote net.Addr, err error) {
+		ip := ipOf(remote.String())
+		a.whoisMu.Lock()
+		e := a.whoisCache[ip]
+		a.whoisMu.Unlock()
+		a.record(kind, e.login, e.device, ip, p, err)
+	}
+}
+
+// clientEvents records failures dialing the peer ip on port p.
+func (a *app) clientEvents(ip string, p int) eventFunc {
+	return func(kind string, _ net.Addr, err error) { a.record(kind, "", "", ip, p, err) }
 }
 
 // loginOf returns the tailnet login of a remote ("ip:port" or ip), "" if unknown. Cached 60s per IP.
@@ -271,10 +354,7 @@ func (a *app) loginOf(remote string) string {
 
 // whoOf is loginOf plus the caller's device name.
 func (a *app) whoOf(remote string) (string, string) {
-	ip := remote
-	if ap, err := netip.ParseAddrPort(remote); err == nil {
-		ip = ap.Addr().String()
-	}
+	ip := ipOf(remote)
 	a.whoisMu.Lock()
 	e, ok := a.whoisCache[ip]
 	a.whoisMu.Unlock()
@@ -283,9 +363,28 @@ func (a *app) whoOf(remote string) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	res, err := a.lc.WhoIs(ctx, ip)
-	if err != nil || res.UserProfile == nil {
+	whois := a.whois
+	if whois == nil {
+		whois = a.lc.WhoIs
+	}
+	var res *apitype.WhoIsResponse
+	var err error
+	for i := 0; i < 3; i++ { // a slow lookup must not drop the owner's own phone
+		if res, err = whois(ctx, ip); err == nil || i == 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			i = 2
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	if err != nil {
+		a.record("whois_failed", "", "", ip, 0, err)
 		return "", "" // not cached: retry next time
+	}
+	if res.UserProfile == nil {
+		return "", ""
 	}
 	device := ""
 	if res.Node != nil {
@@ -349,7 +448,7 @@ func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 		if p == webPort {
 			allow = ownerOnly // the server's own settings page
 		}
-		go forwardTCP(ln, plainDial, "127.0.0.1:"+strconv.Itoa(p), allow)
+		go forwardTCP(ln, plainDial, "127.0.0.1:"+strconv.Itoa(p), allow, a.hostEvents(p))
 	}
 	for _, p := range udpPorts { // tsnet's ListenPacket needs a concrete tailnet IP, not ":port"
 		pc, err := a.srv.ListenPacket("udp", net.JoinHostPort(ip4.String(), strconv.Itoa(p)))
@@ -357,7 +456,7 @@ func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 			return fail(err)
 		}
 		g.add(pc)
-		go forwardUDP(pc, plainDial, "127.0.0.1:"+strconv.Itoa(p), stream, 60*time.Second)
+		go forwardUDP(pc, plainDial, "127.0.0.1:"+strconv.Itoa(p), stream, a.hostEvents(p), 60*time.Second)
 	}
 	ln, err := a.srv.Listen("tcp", ":"+strconv.Itoa(agentPort))
 	if err != nil {
@@ -385,7 +484,7 @@ func (a *app) connect(ip string) error {
 			return fail(err)
 		}
 		g.add(ln)
-		go forwardTCP(ln, a.srv.Dial, net.JoinHostPort(ip, strconv.Itoa(p)), nil)
+		go forwardTCP(ln, a.srv.Dial, net.JoinHostPort(ip, strconv.Itoa(p)), nil, a.clientEvents(ip, p))
 	}
 	for _, p := range udpPorts {
 		pc, err := net.ListenPacket("udp", "[::1]:"+strconv.Itoa(p))
@@ -393,7 +492,7 @@ func (a *app) connect(ip string) error {
 			return fail(err)
 		}
 		g.add(pc)
-		go forwardUDP(pc, a.srv.Dial, net.JoinHostPort(ip, strconv.Itoa(p)), nil, 60*time.Second)
+		go forwardUDP(pc, a.srv.Dial, net.JoinHostPort(ip, strconv.Itoa(p)), nil, a.clientEvents(ip, p), 60*time.Second)
 	}
 	a.client = g
 	return nil
@@ -478,7 +577,7 @@ func (a *app) status(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	sort.Slice(peers, func(i, j int) bool { return peers[i].Name < peers[j].Name })
-	return map[string]any{"state": state, "auth_url": authURL, "self": self, "peers": peers}, nil
+	return map[string]any{"state": state, "auth_url": authURL, "self": self, "peers": peers, "events": a.eventList()}, nil
 }
 
 func (a *app) routes() http.Handler {

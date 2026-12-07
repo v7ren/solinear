@@ -2,13 +2,18 @@ package node
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
+
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
 )
 
 func TestRequireToken(t *testing.T) {
@@ -78,7 +83,7 @@ func TestForwardUDP(t *testing.T) {
 	defer stop()
 	front, _ := net.ListenPacket("udp", "127.0.0.1:0")
 	defer front.Close()
-	go forwardUDP(front, plainDial, backend, nil, 300*time.Millisecond)
+	go forwardUDP(front, plainDial, backend, nil, nil, 300*time.Millisecond)
 
 	ask := func(msg string) string {
 		c, err := net.Dial("udp", front.LocalAddr().String())
@@ -124,7 +129,7 @@ func TestForwardUDPDeniesAndFailedDial(t *testing.T) {
 	defer stop()
 	front, _ := net.ListenPacket("udp", "127.0.0.1:0")
 	defer front.Close()
-	go forwardUDP(front, plainDial, backend, func(net.Addr) bool { return false }, time.Second)
+	go forwardUDP(front, plainDial, backend, func(net.Addr) bool { return false }, nil, time.Second)
 	c, _ := net.Dial("udp", front.LocalAddr().String())
 	defer c.Close()
 	c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
@@ -149,7 +154,7 @@ func TestForwardTCP(t *testing.T) {
 	for _, allow := range []bool{true, false} {
 		front, _ := net.Listen("tcp", "127.0.0.1:0")
 		go forwardTCP(front, func(ctx context.Context, n, a string) (net.Conn, error) { return plainDial(ctx, n, a) },
-			back.Addr().String(), func(net.Addr) bool { return allow })
+			back.Addr().String(), func(net.Addr) bool { return allow }, nil)
 		c, err := net.Dial("tcp", front.Addr().String())
 		if err != nil {
 			t.Fatal(err)
@@ -210,5 +215,70 @@ func TestGuestPolicy(t *testing.T) {
 	var q policy
 	if q.allowAgent("", now) || q.isOwner("") {
 		t.Error("empty owner matched")
+	}
+}
+
+func TestEventRing(t *testing.T) {
+	a := &app{}
+	for i := 0; i < 25; i++ {
+		a.record("denied", "", "", "100.1.1.1", 1000+i, nil)
+	}
+	ev := a.eventList()
+	if len(ev) != maxEvents || ev[0].Port != 1005 || ev[maxEvents-1].Port != 1024 {
+		t.Fatalf("ring: %d events, first %d last %d", len(ev), ev[0].Port, ev[len(ev)-1].Port)
+	}
+	a.record("denied", "", "", "100.1.1.1", 1024, nil) // same ip/port/kind within 30 s
+	a.record("dial_failed", "", "", "100.1.1.1", 1024, errors.New("boom"))
+	ev = a.eventList()
+	if last := ev[len(ev)-1]; len(ev) != maxEvents || last.Kind != "dial_failed" || last.Error != "boom" {
+		t.Fatalf("dedup/kind: %+v", last)
+	}
+}
+
+func TestForwardTCPEvents(t *testing.T) {
+	var kinds []string
+	var mu sync.Mutex
+	on := func(kind string, _ net.Addr, err error) {
+		mu.Lock()
+		kinds = append(kinds, kind)
+		mu.Unlock()
+		if kind == "dial_failed" && err == nil {
+			t.Error("dial_failed without error")
+		}
+	}
+	for _, allow := range []bool{false, true} {
+		front, _ := net.Listen("tcp", "127.0.0.1:0")
+		dead, _ := net.Listen("tcp", "127.0.0.1:0") // nothing listens here once closed
+		deadAddr := dead.Addr().String()
+		dead.Close()
+		go forwardTCP(front, plainDial, deadAddr, func(net.Addr) bool { return allow }, on)
+		c, _ := net.Dial("tcp", front.Addr().String())
+		c.SetDeadline(time.Now().Add(time.Second))
+		c.Read(make([]byte, 1)) // returns when the host closes us
+		c.Close()
+		front.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(kinds) != 2 || kinds[0] != "denied" || kinds[1] != "dial_failed" {
+		t.Fatalf("events: %v", kinds)
+	}
+}
+
+func TestWhoOfRetries(t *testing.T) {
+	calls := 0
+	a := &app{whoisCache: map[string]whoisEntry{}, whois: func(context.Context, string) (*apitype.WhoIsResponse, error) {
+		if calls++; calls < 3 {
+			return nil, errors.New("slow")
+		}
+		return &apitype.WhoIsResponse{UserProfile: &tailcfg.UserProfile{LoginName: "o@x.com"}}, nil
+	}}
+	if l, _ := a.whoOf("100.1.1.1:5"); l != "o@x.com" || calls != 3 {
+		t.Fatalf("login %q after %d calls", l, calls)
+	}
+	a.whoisCache = map[string]whoisEntry{}
+	a.whois = func(context.Context, string) (*apitype.WhoIsResponse, error) { return nil, errors.New("down") }
+	if l, _ := a.whoOf("100.1.1.2"); l != "" || a.eventList()[0].Kind != "whois_failed" {
+		t.Fatalf("failure: %q %+v", l, a.eventList())
 	}
 }
