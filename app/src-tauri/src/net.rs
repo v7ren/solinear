@@ -54,6 +54,10 @@ pub trait Net: Whois {
         Ok(())
     }
     fn stop(&self) {}
+    /// The helper's raw `/status` (peers, refused-connection `events`); None when it can't say.
+    fn raw_status(&self) -> Option<Value> {
+        None
+    }
     /// One datagram to a tailnet peer, and its answer (Solinear Waker, waker/).
     fn udp(&self, _ip: &str, _port: u16, _data: &str) -> Result<String, String> {
         Err("no network helper".into())
@@ -197,6 +201,9 @@ impl Net for Helper {
         let me = &v["self"];
         let s = |k: &str| me[k].as_str().map(String::from);
         Ok(Status { signed_in: v["state"] == "Running" && me.is_object(), login: s("login"), name: s("name"), ip: s("ip") })
+    }
+    fn raw_status(&self) -> Option<Value> {
+        self.ok("GET", "/status", None).ok()
     }
     fn peers(&self) -> Result<Vec<Peer>, String> {
         let v = self.ok("GET", "/status", None)?;

@@ -306,6 +306,7 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
                 Edge::None => {}
             }
             app.guests_tick(); // expired guests go
+            crate::diag::poll(&app);
             if Instant::now() >= next_beat {
                 next_beat = Instant::now() + HEARTBEAT;
                 beat(&app, host.clone());

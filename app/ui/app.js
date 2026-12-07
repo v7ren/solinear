@@ -228,7 +228,7 @@ function hostCard(host) {
         return b;
       }))
     : h("span.single", {}, "Single display");
-  const err = h("div.err", { role: "alert", hidden: !ui.error }, h("span.led.red"), h("span", {}, ui.error || ""));
+  const err = h("div.err", { role: "alert", hidden: !ui.error }, h("span.led.red"), h("span", {}, ui.error || ""), h("a", { href: "#", onclick: (e) => { e.preventDefault(); copyDiag(); } }, " Copy diagnostics"));
   const stage = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
   // send files: buttons, or drop files/folders on the card (see the drag-drop listener below)
   const xfer = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
@@ -254,7 +254,7 @@ function hostCard(host) {
       : wake ? [icon("i-play"), "WAKE"] : [icon("i-play"), "PLAY"]));
     const step = streaming ? live.stage : ui.busy ? ui.stage : null;  // what the connection is doing right now
     stage.hidden = !step; stage.lastChild.textContent = step ? step + "…" : "";
-    err.hidden = !ui.error; err.lastChild.textContent = ui.error || "";
+    err.hidden = !ui.error; err.children[1].textContent = ui.error || "";
   };
   btn.onclick = async () => {
     if (streaming) {
@@ -413,6 +413,10 @@ $("adv_bitrate").onchange = (e) => { adv.adv_bitrate = Number(e.target.value); a
 $("bitrateAuto").onclick = () => { delete adv.adv_bitrate; advSave(); };
 $("advReset").onclick = () => { adv = {}; advSave(); };
 $("advancedBtn").onclick = () => go("advanced");
+async function copyDiag() {
+  try { await navigator.clipboard.writeText(await invoke("diagnostics")); toast("Diagnostics copied"); } catch (e) { toast("Couldn't copy diagnostics: " + e); }
+}
+$("copyDiag").onclick = copyDiag;
 $("advBack").onclick = () => go("settings");
 async function loadAdvanced() {
   try { adv = await invoke("advanced"); paintAdv(); } catch (e) { toast("Couldn't load settings: " + e); }
