@@ -1161,13 +1161,13 @@ impl App {
                 Ok((200, _)) => {}
                 Ok((404, _)) => return Self::fail("That PC's Solinear is too old for guests."),
                 Ok((_, v)) => return Self::fail(v["error"].as_str().unwrap_or("The owner didn't let you in.")),
-                Err(e) => return Self::fail(&format!("Couldn't reach that PC: {e}")),
+                Err(e) => { crate::diag::note_detail(&e); return Self::fail("Couldn't reach that PC. Check that it's on and signed in to Tailscale, then try again."); }
             }
         }
         self.stage(&ip, "Reaching the PC");
         let addr = match net.connect(&ip) {
             Ok(a) => a,
-            Err(e) => return Self::fail(&format!("Couldn't reach that PC: {e}")),
+            Err(e) => { crate::diag::note_detail(&e); return Self::fail("Couldn't reach that PC. Check that it's on and signed in to Tailscale, then try again."); }
         };
         self.stage(&ip, "Waiting for the PC's streaming server");
         if !moonlight::wait_for_server(&addr, Duration::from_secs(20)) {

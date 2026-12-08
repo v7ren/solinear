@@ -116,7 +116,7 @@ $("hostSwitch").onclick = async (e) => {
   const sw = e.currentTarget, want = sw.getAttribute("aria-checked") !== "true";
   sw.disabled = true; sw.setAttribute("aria-checked", String(want));
   try { S = await invoke("set_hosting", { enabled: want }); }
-  catch (err) { banner("Setup failed: " + err); }
+  catch (err) { banner(String(err).startsWith("Allow ") ? String(err) : "Couldn't change hosting. Try again; if it keeps failing, restart Solinear."); }
   refresh();
 };
 
@@ -187,6 +187,34 @@ const hostMenu = (host) => {
   b.onclick = (e) => { e.stopPropagation(); const open = pop.hidden; closeMenus(); pop.hidden = !open; };
   return h("div.kebab-wrap", {}, b, pop);
 };
+// Dialogs: focus in on open, back to the opener on close, Escape = the Cancel/Deny button, Tab stays inside.
+function openDlg(back) {
+  const opener = document.activeElement, rm = back.remove.bind(back);
+  back.remove = () => { rm(); if (opener?.isConnected) opener.focus(); };
+  document.body.append(back);
+  back.querySelector("input,button,[tabindex]")?.focus();
+  return back;
+}
+addEventListener("keydown", (e) => {
+  const m = [...document.querySelectorAll(".modal")].pop();
+  if (!m) return;
+  if (e.key === "Escape") { e.preventDefault(); (m.querySelector(".row .btn-line") || { click: () => m.remove() }).click(); }
+  else if (e.key === "Tab") {
+    const f = [...m.querySelectorAll("input,button,[tabindex]")].filter((x) => !x.disabled);
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (!m.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
+function confirmDlg(text, sub, yesLabel, onYes) {
+  const close = () => back.remove();
+  const back = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": text },
+    h("p", {}, text), h("p.muted.tiny", {}, sub),
+    h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }), Object.assign(h("button.btn", {}, yesLabel), { onclick: () => { close(); onYes(); } }))));
+  openDlg(back);
+}
 const closeMenus = () => { for (const m of document.querySelectorAll(".menu")) m.hidden = true; };
 addEventListener("click", closeMenus);
 function confirmAct(host, act, label) {
@@ -206,7 +234,7 @@ function confirmAct(host, act, label) {
     } catch (e) { toast(`Couldn't ${label.toLowerCase()} ${host.name}: ${e}`); }
   };
   back.onclick = (e) => e.target === back && close();
-  document.body.append(back);
+  openDlg(back);
   yes.focus();
 }
 
@@ -273,7 +301,7 @@ function hostCard(host) {
     try {
       const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
       if (!r.ok) ui.error = r.error || "Couldn't start the stream.";
-    } catch (e) { ui.error = "Couldn't start the stream: " + e; }
+    } catch (e) { ui.error = "Couldn't start the stream. Try again; if it repeats, restart Solinear on both PCs."; }
     ui.busy = false; paint();
   };
   paint();
@@ -350,8 +378,8 @@ $("approve_ask").onclick = async () => {
   try { appr = await invoke("approve_set", { ask: !appr.ask }); paintApprover(); } catch (e) { toast("Couldn't save: " + e); }
 };
 $("approverRemove").onclick = () => {
-  if (!confirm(`Stop using ${appr.approver.device} to approve? AI actions will then wait for you here.`)) return;
-  invoke("approve_remove").then((a) => { appr = a; paintApprover(); }).catch((e) => toast("Couldn't remove: " + e));
+  confirmDlg(`Stop using ${appr.approver.device} to approve?`, "AI actions will then wait for you here.", "STOP USING",
+    () => invoke("approve_remove").then((a) => { appr = a; paintApprover(); }).catch((e) => toast("Couldn't remove: " + e)));
 };
 let askDlg = null, askKey = "";
 async function pollApprovals() {
@@ -375,7 +403,7 @@ async function pollApprovals() {
        h("p.muted.tiny", {}, "No answer in a minute counts as Deny. You can also answer on your phone.")];
   askDlg = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": "AI approval" }, ...body,
     h("div.row", {}, ...buttons.map(([t, f], i) => Object.assign(h(i ? "button.btn" : "button.btn-line", {}, t), { onclick: answer(f) })))));
-  document.body.append(askDlg);
+  openDlg(askDlg);
 }
 setInterval(pollApprovals, 2000);
 pollApprovals();
@@ -462,7 +490,7 @@ function askDialog(p) {
     h("p.muted.tiny", {}, `From ${p.device || "a device"}. No answer in a minute counts as Deny.`),
     h("div.row", {}, Object.assign(h("button.btn-line", {}, "Deny"), { onclick: () => answer(false) }), Object.assign(h("button.btn", {}, "ALLOW"), { onclick: () => answer(true) }))));
   const timer = setTimeout(close, 60000);
-  document.body.append(back);
+  openDlg(back);
 }
 function removeGuest(x) {
   const close = () => back.remove();
@@ -472,7 +500,7 @@ function removeGuest(x) {
     h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }),
       Object.assign(h("button.btn", {}, "REMOVE"), { onclick: async () => { close(); try { guestState = await invoke("guest_remove", { login: x.login }); paintGuests(); } catch (e) { toast("Couldn't remove: " + e); } } }))));
   back.onclick = (e) => e.target === back && close();
-  document.body.append(back);
+  openDlg(back);
 }
 $("guestAdd").onclick = () => {
   const mac = guestState.mac;
@@ -497,7 +525,7 @@ $("guestAdd").onclick = () => {
   } });
   const back = h("div.modal", {}, h("div.dlg", { role: "dialog", "aria-label": "Add guest" },
     h("p", {}, h("b", {}, "Add guest")),
-    login, name,
+    h("label.fld", {}, "Tailscale login", login), h("label.fld", {}, "Name (optional)", name),
     h("p.muted.tiny", {}, "They can always watch and control the screen" + (mac ? ". On a Mac they get full control." : ". Also allow:")),
     inputL, clipL, filesL,
     h("p.muted.tiny", {}, "Access lasts"), seg,
@@ -505,8 +533,7 @@ $("guestAdd").onclick = () => {
     err,
     h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }), go)));
   back.onclick = (e) => e.target === back && close();
-  document.body.append(back);
-  login.focus();
+  openDlg(back);
 };
 $("guestEnd").onclick = async () => { try { guestState = await invoke("guest_end"); paintGuests(); } catch (e) { toast("Couldn't end it: " + e); } };
 $("tsShare").onclick = () => invoke("open_link", { url: "https://login.tailscale.com/admin/machines" }).catch(() => {});
