@@ -47,22 +47,25 @@ fn cwd() -> Option<PathBuf> {
 /// such an address only answers when that path works anyway.
 pub fn only_given_addresses(ini: &str) -> String {
     let mut out: Vec<String> = vec![];
-    let mut mdns = false;
+    // 1184 + Apollo's 32-byte headers + 28 bytes of IPv4/UDP fits the tailnet's 1280 MTU; Moonlight's 1392 default for a local host would fragment every video packet.
+    let forced = [("mdns", "false"), ("packetsize", "1184")];
+    let mut seen = [false; 2];
     for line in ini.lines() {
         let key = line.split_once('=').map_or("", |(k, _)| k);
-        if key == "mdns" {
-            mdns = true;
-            out.push("mdns=false".into());
+        if let Some(i) = forced.iter().position(|(k, _)| *k == key) {
+            seen[i] = true;
+            out.push(format!("{key}={}", forced[i].1));
         } else if ["localaddress", "remoteaddress", "ipv6address"].iter().any(|k| key.ends_with(&format!("\\{k}"))) {
             out.push(format!("{key}="));
         } else {
             out.push(line.into());
         }
     }
-    if !mdns {
+    let missing: Vec<String> = forced.iter().zip(seen).filter(|(_, s)| !s).map(|((k, v), _)| format!("{k}={v}")).collect();
+    if !missing.is_empty() {
         match out.iter().position(|l| l == "[General]") {
-            Some(i) => out.insert(i + 1, "mdns=false".into()),
-            None => out.splice(0..0, ["[General]".to_string(), "mdns=false".into()]).for_each(drop),
+            Some(i) => out.splice(i + 1..i + 1, missing).for_each(drop),
+            None => out.splice(0..0, ["[General]".to_string()].into_iter().chain(missing)).for_each(drop),
         }
     }
     out.join("\n") + "\n"
@@ -586,11 +589,11 @@ mod tests {
 
     #[test]
     fn moonlight_keeps_only_given_addresses() {
-        let ini = "[General]\nmdns=true\nwidth=1920\n[hosts]\n1\\hostname=Ren\n1\\localaddress=100.1.2.3\n1\\remoteaddress=49.2.3.4\n1\\manualaddress=::1\n";
+        let ini = "[General]\nmdns=true\nwidth=1920\npacketsize=1392\n[hosts]\n1\\hostname=Ren\n1\\localaddress=100.1.2.3\n1\\remoteaddress=49.2.3.4\n1\\manualaddress=::1\n";
         assert_eq!(only_given_addresses(ini),
-                   "[General]\nmdns=false\nwidth=1920\n[hosts]\n1\\hostname=Ren\n1\\localaddress=\n1\\remoteaddress=\n1\\manualaddress=::1\n");
-        assert_eq!(only_given_addresses(""), "[General]\nmdns=false\n");
-        assert_eq!(only_given_addresses("[General]\nx=1"), "[General]\nmdns=false\nx=1\n");
+                   "[General]\nmdns=false\nwidth=1920\npacketsize=1184\n[hosts]\n1\\hostname=Ren\n1\\localaddress=\n1\\remoteaddress=\n1\\manualaddress=::1\n");
+        assert_eq!(only_given_addresses(""), "[General]\nmdns=false\npacketsize=1184\n");
+        assert_eq!(only_given_addresses("[General]\nx=1"), "[General]\nmdns=false\npacketsize=1184\nx=1\n");
     }
 
     #[test]
