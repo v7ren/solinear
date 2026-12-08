@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -280,5 +281,21 @@ func TestWhoOfRetries(t *testing.T) {
 	a.whois = func(context.Context, string) (*apitype.WhoIsResponse, error) { return nil, errors.New("down") }
 	if l, _ := a.whoOf("100.1.1.2"); l != "" || a.eventList()[0].Kind != "whois_failed" {
 		t.Fatalf("failure: %q %+v", l, a.eventList())
+	}
+}
+
+func TestBigBuffers(t *testing.T) {
+	bigBuffers(struct{}{}) // no setters: must be a no-op
+	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	bigBuffers(c)
+	if runtime.GOOS != "windows" {
+		return // Linux doubles/clamps SO_RCVBUF; not panicking is the portable check
+	}
+	if got, err := rcvbuf(c.(*net.UDPConn)); err != nil || got < 4<<20 {
+		t.Errorf("SO_RCVBUF = %d, %v; want >= 4 MiB", got, err)
 	}
 }
