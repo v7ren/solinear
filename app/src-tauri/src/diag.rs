@@ -54,6 +54,12 @@ pub fn note_stage(text: &str) {
     st().stage = text.to_string();
 }
 
+/// The raw error behind a plain on-screen message; it rides on the stage in the connect log only.
+pub fn note_detail(e: &str) {
+    let mut s = st();
+    s.stage = format!("{} [{}]", s.stage, e);
+}
+
 pub fn begin() {
     st().stage = "Starting".into();
 }
