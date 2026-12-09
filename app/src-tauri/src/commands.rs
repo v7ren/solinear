@@ -1000,11 +1000,21 @@ impl App {
         if at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) && !self.waker_busy.swap(true, Ordering::SeqCst) {
             let (app, ip) = (self.clone(), ip.to_string());
             std::thread::spawn(move || {
+                struct Free(Arc<App>); // frees the single-flight flag even if this thread panics
+                impl Drop for Free {
+                    fn drop(&mut self) {
+                        self.0.waker_busy.store(false, Ordering::SeqCst);
+                    }
+                }
+                let _free = Free(app.clone());
                 let v2 = app.net.udp(&ip, 9, "ping").ok().and_then(|r| r.strip_prefix(WAKER)?.trim().parse::<u32>().ok()) >= Some(2);
                 let fresh = if v2 { waker_states(&app.net.udp(&ip, 9, "state").unwrap_or_default()) } else { Default::default() };
-                let changed = fresh != app.waker_cache.lock().unwrap().1;
+                let text = |m: &std::collections::HashMap<String, (String, u64)>| -> std::collections::BTreeMap<String, Option<String>> {
+                    m.iter().map(|(ip, (st, secs))| (ip.clone(), waker_line(st, *secs))).collect()
+                };
+                let changed = text(&fresh) != text(&app.waker_cache.lock().unwrap().1); // the wording, not the ticking age
                 *app.waker_cache.lock().unwrap() = (Some(Instant::now()), fresh);
-                app.waker_busy.store(false, Ordering::SeqCst);
+                drop(_free);
                 if changed {
                     app.emit("hosts-changed", ()); // shortcut: the UI may not listen yet; it then picks the states up on its next refresh
                 }
