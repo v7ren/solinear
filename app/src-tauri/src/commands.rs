@@ -1564,6 +1564,28 @@ impl App {
         Ok(v)
     }
 
+    /// "Do it for me": one /agent/<op> call to an owned PC's agent (start, events, reply, permission, cancel).
+    /// Permission questions come back as events to whoever polls them, so the desktop gets them like the phone does.
+    pub fn agent_call(self: &Arc<Self>, ip: String, op: String, body: Value) -> R {
+        if !["start", "events", "reply", "permission", "cancel"].contains(&op.as_str()) {
+            return Err("Unknown agent call.".into());
+        }
+        if self.net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared) {
+            return Err("Not available on a PC shared with you.".into());
+        }
+        let mut body = body;
+        if op == "start" {
+            body["device"] = moonlight::hostname().into();
+        }
+        // events is a long poll (the host waits up to 25 s)
+        let (code, v) = self.net.agent("POST", &ip, &format!("/agent/{op}"), Some(body), Duration::from_secs(32))?;
+        match code {
+            200 => Ok(v),
+            403 | 404 | 409 => Err(format!("{code}:{}", v["error"].as_str().unwrap_or("The host refused."))),
+            _ => Err(v["error"].as_str().unwrap_or("The host refused.").into()),
+        }
+    }
+
     pub fn toolbar_end(self: &Arc<Self>) -> R {
         self.cancels.fetch_add(1, Ordering::SeqCst);
         if let Some(mut s) = self.session.lock().unwrap().take() {
@@ -1663,6 +1685,7 @@ commands! {
     hosts();
     wake(ip: String);
     host_action(ip: String, name: String);
+    agent_call(ip: String, op: String, body: Value);
     settings();
     save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool,
                   privacy_blackout: bool, privacy_lock: bool, notify_connect: bool);
