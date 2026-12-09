@@ -22,6 +22,7 @@ const pad2 = (n) => String(n).padStart(2, "0");
 function toast(msg, error) {
   msg = String(msg);
   if (error && [...$("toasts").children].some((x) => x.dataset.msg === msg)) return;  // a 15 s poll mustn't stack them
+  if (error) for (const old of [...document.querySelectorAll(".toast[role=alert]")].slice(0, -2)) old.remove();  // 3 at most
   const t = h("div.toast", { "data-msg": msg, role: error ? "alert" : null }, h("span.led." + (error ? "red" : "on")), h("span.grow", {}, msg),
     error && h("button", { "aria-label": "Dismiss", onclick: () => t.remove() }, "✕"));
   $("toasts").append(t);
@@ -271,6 +272,7 @@ function confirmAct(host, act, label) {
   yes.focus();
 }
 
+let runSeq = Date.now();  // connect attempts: only ever goes up, also across a reload
 function hostCard(host) {
   const ui = hostUi.get(host.ip) || {};
   hostUi.set(host.ip, ui);
@@ -327,12 +329,12 @@ function hostCard(host) {
     }
     // busy state lives on ui and repaints go through ui.repaint: the card may be rebuilt while we wait
     if (ui.busy) {  // CANCEL
-      const playing = ui.busy === "play";
-      ui.run++; ui.busy = ui.stage = null; ui.repaint();
-      if (playing) invoke("disconnect").catch((e) => fail("Couldn't cancel: " + e));  // a wake just stops being waited for
+      const playing = ui.busy === "play", cancelled = ui.run;
+      ui.run = 0; ui.busy = ui.stage = null; ui.repaint();
+      if (playing) invoke("disconnect", { run: cancelled }).catch((e) => fail("Couldn't cancel: " + e));  // a wake just stops being waited for
       return;
     }
-    const run = (ui.run = (ui.run || 0) + 1);
+    const run = (ui.run = ++runSeq);
     ui.busy = wake ? "wake" : "play"; ui.error = null;
     ui.stage = wake ? "Waking it up (can take a minute)" : null;
     ui.repaint();
@@ -341,7 +343,7 @@ function hostCard(host) {
       try { await invoke("wake", { ip: host.ip }); } catch (e) { error = String(e); }
     } else {
       try {
-        const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
+        const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null, run });
         if (!r.ok && !r.cancelled) error = r.error || "Couldn't start the stream.";
       } catch (e) { error = "Couldn't start the stream. Try again; if it repeats, restart Solinear on both PCs."; }
     }
@@ -502,7 +504,7 @@ listen("state-changed", () => { hostSig = ""; refresh(); });
 listen("session-changed", () => loadHosts(true).then(paintStrip));
 listen("play-stage", (e) => {
   const ui = hostUi.get(e.payload.ip);
-  if (ui) { ui.stage = e.payload.text; ui.repaint?.(); }
+  if (ui?.busy && e.payload.run === ui.run) { ui.stage = e.payload.text; ui.repaint?.(); }  // not a cancelled attempt's
 });
 // ---------- guests (This PC): people on other Tailscale accounts ----------
 let guestState = { guests: [], pending: [], streaming: null, mac: false };

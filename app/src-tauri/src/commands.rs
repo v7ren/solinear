@@ -57,6 +57,8 @@ pub struct App {
     next_id: AtomicU64,
     /// bumped by Disconnect: a play() that started before it opens nothing
     cancels: AtomicU64,
+    /// highest connect attempt the window cancelled: holds even if that Cancel runs before its play()
+    cancelled_run: AtomicU64,
     pub handle: OnceLock<tauri::AppHandle>,
     /// The tray menu's switches (tray.rs), kept in step with the window.
     pub tray: OnceLock<crate::tray::Switches>,
@@ -295,6 +297,7 @@ impl App {
             ctl: OnceLock::new(),
             next_id: AtomicU64::new(1),
             cancels: AtomicU64::new(0),
+            cancelled_run: AtomicU64::new(0),
             handle: OnceLock::new(),
             tray: OnceLock::new(),
             receiver: files::Receiver::default(),
@@ -1126,10 +1129,14 @@ impl App {
         Ok(json!({"ok": false, "cancelled": true, "error": "Cancelled."}))
     }
 
-    /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text}).
-    fn stage(&self, ip: &str, text: &str) {
+    fn cancelled_since(&self, cancels: u64, run: Option<u64>) -> bool {
+        self.cancels.load(Ordering::SeqCst) != cancels || run.is_some_and(|r| r <= self.cancelled_run.load(Ordering::SeqCst))
+    }
+
+    /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text, run}).
+    fn stage(&self, ip: &str, run: Option<u64>, text: &str) {
         crate::diag::note_stage(text);
-        self.emit("play-stage", json!({"ip": ip, "text": text}));
+        self.emit("play-stage", json!({"ip": ip, "text": text, "run": run}));
     }
 
     pub fn diagnostics(self: &Arc<Self>) -> R {
@@ -1140,9 +1147,9 @@ impl App {
         self.server.clone()
     }
 
-    pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>) -> R {
+    pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>, run: Option<u64>) -> R {
         crate::diag::begin();
-        let r = self.play_inner(ip, &name, screen);
+        let r = self.play_inner(ip, &name, screen, run);
         crate::diag::record(&name, &match &r {
             Ok(v) if v["ok"] == false => v["error"].as_str().unwrap_or("failed").to_string(),
             Ok(_) => "ok".into(),
@@ -1151,12 +1158,12 @@ impl App {
         r
     }
 
-    fn play_inner(self: &Arc<Self>, ip: String, name: &str, screen: Option<String>) -> R {
+    fn play_inner(self: &Arc<Self>, ip: String, name: &str, screen: Option<String>, run: Option<u64>) -> R {
         let net = &*self.net;
         let cancels = self.cancels.load(Ordering::SeqCst);
-        let cancelled = || self.cancels.load(Ordering::SeqCst) != cancels;
+        let cancelled = || self.cancelled_since(cancels, run);
         let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
-        self.stage(&ip, "Checking the PC is hosting");
+        self.stage(&ip, run, "Checking the PC is hosting");
         // 15 s: a cold relayed path can take several seconds to its first answer
         let (code, body) = net.agent("GET", &ip, "/info", None, Duration::from_secs(15)).unwrap_or_else(|e| (0, json!({"error": e})));
         if let Some(e) = crate::diag::precheck(code, &body, name, shared) {
@@ -1165,7 +1172,7 @@ impl App {
         let screen = screen.filter(|_| !shared); // a guest can't make the host switch screens
         if shared {
             // before anything reaches the host's streaming server: its owner is asked, up to a minute
-            self.stage(&ip, "Waiting for the owner to let you in");
+            self.stage(&ip, run, "Waiting for the owner to let you in");
             match net.agent("POST", &ip, "/session", Some(json!({"client": moonlight::hostname()})), Duration::from_secs(75)) {
                 Ok((200, _)) => {}
                 Ok((404, _)) => return Self::fail("That PC's Solinear is too old for guests."),
@@ -1176,24 +1183,24 @@ impl App {
         if cancelled() {
             return Self::cancelled();
         }
-        self.stage(&ip, "Reaching the PC");
+        self.stage(&ip, run, "Reaching the PC");
         let addr = match net.connect(&ip) {
             Ok(a) => a,
             Err(e) => { crate::diag::note_detail(&e); return Self::fail("Couldn't reach that PC. Check that it's on and signed in to Tailscale, then try again."); }
         };
-        self.stage(&ip, "Waiting for the PC's streaming server");
+        self.stage(&ip, run, "Waiting for the PC's streaming server");
         if !moonlight::wait_for_server(&addr, Duration::from_secs(20)) {
             return Self::fail("That PC's streaming server isn't answering. Is Solinear open on it?");
         }
         if cancelled() {
             return Self::cancelled();
         }
-        self.stage(&ip, "Checking this device is paired");
+        self.stage(&ip, run, "Checking this device is paired");
         if !moonlight::is_paired(&addr) {
             if cancelled() {
                 return Self::cancelled();
             }
-            self.stage(&ip, "Pairing with the PC");
+            self.stage(&ip, run, "Pairing with the PC");
             match moonlight::pair(net, &ip, &addr) {
                 Ok(true) => {}
                 Ok(false) => return Self::fail("Couldn't pair with that PC. Is Solinear open on it?"),
@@ -1204,7 +1211,7 @@ impl App {
             return Self::cancelled();
         }
         let cfg = self.cfg.lock().unwrap().clone();
-        self.stage(&ip, "Setting up the keyboard");
+        self.stage(&ip, run, "Setting up the keyboard");
         moonlight::match_keys(net, &ip, &addr, cfg.get("match_keys").and_then(Value::as_bool).unwrap_or(true), shared);
         let info = moonlight::agent_info(net, &ip).unwrap_or(Value::Null);
         let screens = screens::from_info(&info);
@@ -1214,7 +1221,7 @@ impl App {
         let live = chosen.as_ref().filter(|c| screen.is_some() && screens::live_only(&c.id) && !c.primary)
             .and_then(|c| screens.iter().position(|s| s.id == c.id)).filter(|n| *n < 12);
         if let (Some(_), Some(c)) = (&screen, chosen.as_ref().filter(|c| !screens::live_only(&c.id))) {
-            self.stage(&ip, "Switching screens");
+            self.stage(&ip, run, "Switching screens");
             if let Ok((200, v)) = moonlight::agent_post(net, &ip, "/screen", json!({"id": c.id})) {
                 if v["restarted"] == true {
                     std::thread::sleep(Duration::from_secs(1));
@@ -1240,7 +1247,7 @@ impl App {
         if let Some(mut old) = slot.take() {
             let _ = old.child.kill();
         }
-        self.stage(&ip, "Opening the stream");
+        self.stage(&ip, run, "Opening the stream");
         let started = std::time::SystemTime::now();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (child, ctl) = moonlight::stream(&addr, &opts, direct, self.line_handler(id)).map_err(err)?;
@@ -1502,7 +1509,8 @@ impl App {
         Ok(json!({"ok": true}))
     }
 
-    pub fn disconnect(self: &Arc<Self>) -> R {
+    pub fn disconnect(self: &Arc<Self>, run: Option<u64>) -> R {
+        self.cancelled_run.fetch_max(run.unwrap_or(0), Ordering::SeqCst);
         self.toolbar_end()
     }
 
@@ -1550,11 +1558,11 @@ commands! {
                   privacy_blackout: bool, privacy_lock: bool, notify_connect: bool);
     advanced();
     save_advanced(adv: Value);
-    play(ip: String, name: String, screen: Option<String>);
+    play(ip: String, name: String, screen: Option<String>, run: Option<u64>);
     diagnostics();
     set_autostart(enabled: bool);
     session();
-    disconnect();
+    disconnect(run: Option<u64>);
     update_check();
     update_install();
     update_progress();
@@ -1603,6 +1611,17 @@ mod tests {
         // with the switch off the same call is not held back
         app.approvals.set_ask(false);
         assert_eq!(app.ai_call("self", "run", &json!({"command": ""})).unwrap_err(), "command missing");
+    }
+
+    #[test]
+    fn cancel_holds_even_when_it_lands_before_its_connect() {
+        let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
+        app.disconnect(Some(5)).unwrap();
+        let start = app.cancels.load(Ordering::SeqCst); // play 5 reads its baseline only now
+        assert!(app.cancelled_since(start, Some(5)));
+        assert!(!app.cancelled_since(start, Some(6)));
+        app.disconnect(None).unwrap(); // tray or toolbar: whatever is on its way
+        assert!(app.cancelled_since(start, Some(6)));
     }
 
     #[test]
