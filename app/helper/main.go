@@ -19,8 +19,15 @@ func main() {
 	token := flag.String("token", "", "bearer token for the control API")
 	loginServer := flag.String("login-server", "", "alternative control server (Headscale)")
 	port := flag.Int("port", 41643, "tsnet UDP port")
+	service := flag.String("service", "", "run as a Windows service with its files in this folder")
 	flag.Parse()
 	log.SetOutput(os.Stderr)
+	if *service != "" {
+		if err := runService(func() (func(), error) { return startService(*service, *hostname, *loginServer) }); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *state == "" || *token == "" {
 		log.Fatal("--state and --token are required")
 	}

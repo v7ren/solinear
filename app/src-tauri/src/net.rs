@@ -4,10 +4,11 @@ use crate::agent::Whois;
 use crate::apollo::AGENT_PORT;
 use crate::store;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct Status {
@@ -54,6 +55,12 @@ pub trait Net: Whois {
         Ok(())
     }
     fn stop(&self) {}
+    /// The network runs as a service that outlives this app ("always reachable", always.rs).
+    fn persistent(&self) -> bool {
+        false
+    }
+    /// What the service answers `/info` with while no app is attached.
+    fn standby(&self, _info: &Value) {}
     /// The helper's raw `/status` (peers, refused-connection `events`); None when it can't say.
     fn raw_status(&self) -> Option<Value> {
         None
@@ -114,11 +121,59 @@ impl Net for Stub {
     }
 }
 
-/// The running `solinear-net` process and its local control API.
+/// Where the control API is, and what to say again after the service restarted.
+struct Link {
+    target: Mutex<(String, String)>, // (127.0.0.1:port, token)
+    replay: Mutex<BTreeMap<&'static str, Value>>,
+}
+
+/// The running `solinear-net` and its local control API: our child, or the SolinearNet service we attached to.
 pub struct Helper {
-    port: u16,
-    token: String,
+    link: Arc<Link>,
+    /// attach.json when it is the service
+    service: Option<PathBuf>,
     proc: Mutex<Option<(Child, ChildStdin)>>,
+}
+
+fn read_attach(file: &Path) -> Option<(String, String)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let addr = v["control"].as_str().filter(|a| a.starts_with("127.0.0.1:"))?;
+    Some((addr.into(), v["token"].as_str().filter(|t| !t.is_empty())?.into()))
+}
+
+fn client(timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(2))).timeout_global(timeout).build().into()
+}
+
+/// Holds `GET /attach` open for as long as we live: that is how the service knows to send requests to us.
+fn lease(link: Arc<Link>, file: PathBuf) {
+    std::thread::spawn(move || loop {
+        let (addr, token) = read_attach(&file).unwrap_or_else(|| link.target.lock().unwrap().clone());
+        let auth = format!("Bearer {token}");
+        if let Ok(mut r) = client(None).get(format!("http://{addr}/attach")).header("Authorization", &auth).call() {
+            if r.status() == 200 {
+                *link.target.lock().unwrap() = (addr.clone(), token);
+                let again = link.replay.lock().unwrap().clone(); // empty at first; after a restart: hosting and guests
+                for (path, body) in again {
+                    let _ = client(Some(Duration::from_secs(20))).post(format!("http://{addr}{path}")).header("Authorization", &auth).send_json(body);
+                }
+                let _ = std::io::copy(&mut r.body_mut().as_reader(), &mut std::io::sink()); // until the service goes
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
+}
+
+/// The SolinearNet service, if it is running (a stale attach.json alone is not trusted).
+fn running_service() -> Option<Helper> {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        match crate::always::state().as_str() {
+            "4" => return Helper::attach(crate::always::attach_file()),
+            "2" if Instant::now() < end => std::thread::sleep(Duration::from_millis(500)), // starting
+            _ => return None,
+        }
+    }
 }
 
 fn helper_exe() -> Option<PathBuf> {
@@ -135,7 +190,23 @@ impl Helper {
         let v = self.ok("GET", &format!("/ping?ip={ip}"), None)?;
         Ok((v["relay"].as_str().map(Into::into), v["relay_name"].as_str().map(Into::into)))
     }
+    /// Use a service's helper, if its attach.json is readable and it answers.
+    fn attach(file: PathBuf) -> Option<Helper> {
+        let (addr, token) = read_attach(&file)?;
+        let r = client(Some(Duration::from_secs(5))).get(format!("http://{addr}/status")).header("Authorization", format!("Bearer {token}")).call().ok()?;
+        if r.status() != 200 {
+            return None;
+        }
+        let link = Arc::new(Link { target: Mutex::new((addr, token)), replay: Mutex::default() });
+        lease(link.clone(), file.clone());
+        Some(Helper { link, service: Some(file), proc: Mutex::new(None) })
+    }
+
+    /// The service's helper when there is one, else our own child.
     pub fn start(login_server: Option<&str>) -> Result<Helper, String> {
+        if let Some(h) = running_service() {
+            return Ok(h);
+        }
         let exe = helper_exe().ok_or("The network helper (solinear-net) is missing. Reinstall Solinear.")?;
         let dir = store::data_dir();
         std::fs::create_dir_all(dir.join("net")).map_err(|e| e.to_string())?;
@@ -152,15 +223,16 @@ impl Helper {
         }
         let mut child = store::quiet(&mut c).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log).spawn().map_err(|e| e.to_string())?;
         let stdin = child.stdin.take().expect("piped"); // the helper exits when this closes, i.e. when we die
-        Ok(Helper { port, token, proc: Mutex::new(Some((child, stdin))) })
+        let link = Arc::new(Link { target: Mutex::new((format!("127.0.0.1:{port}"), token)), replay: Mutex::default() });
+        Ok(Helper { link, service: None, proc: Mutex::new(Some((child, stdin))) })
     }
 
     fn call(&self, method: &str, path: &str, body: Option<Value>, timeout: Duration) -> Result<(u16, Value), String> {
         let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(timeout)).build().into();
-        let url = format!("http://127.0.0.1:{}{path}", self.port);
-        let auth = format!("Bearer {}", self.token);
         let end = Instant::now() + Duration::from_secs(5); // just started: the control API takes a moment to listen
         loop {
+            let (addr, token) = self.link.target.lock().unwrap().clone();
+            let (url, auth) = (format!("http://{addr}{path}"), format!("Bearer {token}"));
             let r = if method == "POST" {
                 a.post(&url).header("Authorization", &auth).send_json(body.clone().unwrap_or(json!({})))
             } else {
@@ -168,7 +240,13 @@ impl Helper {
             };
             match r {
                 Ok(mut r) => return Ok((r.status().as_u16(), r.body_mut().read_json().unwrap_or(Value::Null))),
-                Err(ureq::Error::ConnectionFailed | ureq::Error::Io(_)) if Instant::now() < end => std::thread::sleep(Duration::from_millis(200)),
+                Err(ureq::Error::ConnectionFailed | ureq::Error::Io(_)) if Instant::now() < end => {
+                    // a restarted service has a new port and token
+                    if let Some(t) = self.service.as_deref().and_then(read_attach) {
+                        *self.link.target.lock().unwrap() = t;
+                    }
+                    std::thread::sleep(Duration::from_millis(200))
+                }
                 Err(e) => return Err(format!("Network helper not answering: {e}")),
             }
         }
@@ -222,6 +300,7 @@ impl Net for Helper {
         v["auth_url"].as_str().map(String::from).ok_or("Already signed in.".into())
     }
     fn logout(&self) -> Result<(), String> {
+        self.link.replay.lock().unwrap().clear();
         self.ok("POST", "/logout", Some(json!({}))).map(|_| ())
     }
     fn agent(&self, method: &str, ip: &str, path: &str, body: Option<Value>, timeout: Duration) -> Result<(u16, Value), String> {
@@ -235,7 +314,12 @@ impl Net for Helper {
         format!("127.0.0.1:{AGENT_PORT}") // only the helper's tailnet proxy reaches it
     }
     fn host(&self, enabled: bool, owner: &str, agent: &str, secret: &str) -> Result<(), String> {
-        self.ok("POST", "/host", Some(json!({"enabled": enabled, "owner": owner, "agent": agent, "secret": secret}))).map(|_| ())
+        let body = json!({"enabled": enabled, "owner": owner, "agent": agent, "secret": secret});
+        if !enabled {
+            self.link.replay.lock().unwrap().remove("/standby");
+        }
+        self.link.replay.lock().unwrap().insert("/host", body.clone());
+        self.ok("POST", "/host", Some(body)).map(|_| ())
     }
     fn connect(&self, ip: &str) -> Result<String, String> {
         // shortcut: every host is "::1" to Moonlight, which tells hosts apart by their server id; fine for a few hosts
@@ -245,7 +329,9 @@ impl Net for Helper {
         let _ = self.ok("POST", "/disconnect", Some(json!({})));
     }
     fn guests(&self, list: &Value) -> Result<(), String> {
-        self.ok("POST", "/guests", Some(json!({"guests": list}))).map(|_| ())
+        let body = json!({"guests": list});
+        self.link.replay.lock().unwrap().insert("/guests", body.clone());
+        self.ok("POST", "/guests", Some(body)).map(|_| ())
     }
     fn udp(&self, ip: &str, port: u16, data: &str) -> Result<String, String> {
         // the helper retries for up to ~18 s (a relayed path to a microcontroller is slow)
@@ -254,12 +340,61 @@ impl Net for Helper {
             (_, v) => Err(v["error"].as_str().unwrap_or("no answer").into()),
         }
     }
+    fn persistent(&self) -> bool {
+        self.service.is_some()
+    }
+    fn standby(&self, info: &Value) {
+        let body = json!({"info": info});
+        self.link.replay.lock().unwrap().insert("/standby", body.clone());
+        let _ = self.ok("POST", "/standby", Some(body));
+    }
     fn stop(&self) {
         if let Some((mut child, mut stdin)) = self.proc.lock().unwrap().take() {
             let _ = stdin.flush();
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait(); // its UDP port and state dir must be free before an elevated copy starts its own
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn attach_json(control: &str) -> PathBuf {
+        let f = std::env::temp_dir().join(format!("solinear-attach-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&f, json!({"control": control, "token": "t"}).to_string()).unwrap();
+        f
+    }
+
+    #[test]
+    fn no_service_means_no_attach() {
+        assert!(Helper::attach(PathBuf::from("no/such/attach.json")).is_none());
+        assert!(Helper::attach(attach_json("127.0.0.1:1")).is_none()); // stale file: nothing listens
+        assert!(read_attach(&attach_json("10.0.0.1:80")).is_none()); // only ever loopback
+    }
+
+    #[test]
+    fn attaches_to_a_service_holds_the_lease_and_sends_it_hosting() {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for r in server.incoming_requests() {
+                assert!(r.headers().iter().any(|h| h.value.as_str() == "Bearer t"));
+                tx.send(r.url().to_string()).unwrap();
+                let _ = r.respond(tiny_http::Response::from_string("{}"));
+            }
+        });
+        let h = Helper::attach(attach_json(&format!("127.0.0.1:{port}"))).expect("attached");
+        assert!(h.persistent());
+        h.host(true, "me@x.com", "127.0.0.1:57980", "s").unwrap();
+        h.stop(); // not our process: nothing to kill
+        let seen: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(1500)).ok()).take(8).collect();
+        for want in ["/status", "/attach", "/host"] {
+            assert!(seen.iter().any(|u| u == want), "{want} missing in {seen:?}");
         }
     }
 }

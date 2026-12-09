@@ -3,6 +3,7 @@
 mod acp;
 mod admin;
 mod agent;
+mod always;
 mod approve;
 mod apollo;
 mod autostart;
@@ -47,6 +48,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("sign") {
         std::process::exit(updater::sign_cli(&std::env::args().skip(2).collect::<Vec<_>>())); // release signing, no app
+    }
+    if std::env::args().nth(1).as_deref() == Some("always-reachable") {
+        std::process::exit(always::cli(&std::env::args().skip(2).collect::<Vec<_>>())); // register the network service, no app
     }
     if instance::ask_running_to_show() {
         return; // already running (maybe elevated, in the tray): it shows its window, no second UAC prompt

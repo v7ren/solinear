@@ -97,6 +97,15 @@ fn parse_size(s: &str) -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// `/info` as the network service gives it while nobody is signed in: nothing that needs the app is offered.
+fn standby_info(mut v: Value) -> Value {
+    if let Some(m) = v.as_object_mut() {
+        // absent, as on an older host: clients already hide what isn't announced
+        m.retain(|k, _| !["ai_control", "share", "input", "sleep", "update", "approve", "agents"].contains(&k.as_str()));
+    }
+    v
+}
+
 /// What the host agent does on this PC, on the owner's request.
 struct HostHooks {
     app: Arc<App>,
@@ -457,7 +466,10 @@ impl App {
         if let Some(mut o) = self.overlay.lock().unwrap().take() {
             let _ = o.kill();
         }
-        self.server.stop();
+        // "always reachable": the streaming service stays up for the sign-in screen
+        if !(self.net.persistent() && apollo::service_mode()) {
+            self.server.stop();
+        }
         self.net.stop();
     }
 
@@ -700,10 +712,10 @@ impl App {
             return Ok(());
         }
         let (Some(login), Some(ip)) = (me.login.clone(), me.ip.clone()) else { return Err("Not signed in.".into()) };
-        let hooks = HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default(), ai_noticed: Mutex::new(None) };
+        let hooks = Arc::new(HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default(), ai_noticed: Mutex::new(None) });
         let secret = uuid::Uuid::new_v4().simple().to_string();
         let bind = self.net.agent_bind(&ip);
-        let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: Arc::new(hooks), secret: Some(secret.clone()), approvals: self.approvals.clone() });
+        let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: hooks.clone(), secret: Some(secret.clone()), approvals: self.approvals.clone() });
         // raises if the port is taken (another copy is hosting); the server isn't started then
         *slot = Some(agent::serve(&bind, agent).map_err(err)?);
         let mut cfg = self.cfg.lock().unwrap().clone(); // self-heal: rewrite config and login before each start
@@ -718,6 +730,9 @@ impl App {
                     apollo::grant_all_perms(&c);
                 });
                 *self.cfg.lock().unwrap() = cfg;
+                if self.net.persistent() {
+                    self.net.standby(&standby_info(hooks.info()));
+                }
                 self.push_guests();
                 let host = me.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(moonlight::hostname);
                 crate::presence::watch(self, login, host);
@@ -1578,6 +1593,12 @@ mod tests {
         // with the switch off the same call is not held back
         app.approvals.set_ask(false);
         assert_eq!(app.ai_call("self", "run", &json!({"command": ""})).unwrap_err(), "command missing");
+    }
+
+    #[test]
+    fn standby_info_offers_nothing_that_needs_the_app() {
+        let v = standby_info(json!({"name": "pc", "macs": ["a"], "ai_control": true, "input": 1, "agents": [1]}));
+        assert_eq!(v, json!({"name": "pc", "macs": ["a"]}));
     }
 
     #[test]

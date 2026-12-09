@@ -59,7 +59,9 @@ Quitting the app leaves `SolinearStream` running. Turning hosting off still stop
 ### Turning it on and off
 No UI yet (`app/ui` belongs to another session). From an **administrator** prompt, with Solinear quit:
 
-    solinear.exe always-reachable on | off | status
+    solinear.exe always-reachable on | off | status | Out-Host
+
+(`Out-Host` makes PowerShell wait and show the answer; the app is a windowed program.)
 
 `on` requires: installed under Program Files (a service must not run an exe a normal user can overwrite), hosting
 on, and a signed-in node.
@@ -95,7 +97,7 @@ ACL arguments); `candle`/`light` compile of the WiX fragment.
 **Needs you at the PC** (nothing here has been installed or started):
 
 1. Build and install the MSI (`app\release-windows.ps1`). Check hosting and one stream work as before.
-2. Quit Solinear. Admin PowerShell: `& "C:\Program Files\Solinear\solinear.exe" always-reachable on`
+2. Quit Solinear. Admin PowerShell: `& "C:\Program Files\Solinear\solinear.exe" always-reachable on | Out-Host`
 3. `sc.exe qc SolinearNet` shows account `NT SERVICE\SolinearNet`, `AUTO_START`; `sc.exe qc SolinearStream` shows
    `AUTO_START` (it exists only while hosting is on).
 4. `icacls C:\ProgramData\SolinearNet /T`: no `Users` or `Everyone`; your account only on `attach`.
@@ -107,6 +109,6 @@ ACL arguments); `candle`/`light` compile of the WiX fragment.
 10. Check the path from the phone before logon is "direct"; if relayed, add an inbound UDP firewall rule for
     `solinear-net.exe`.
 11. Install a newer MSI over it: `SolinearNet` is running again afterwards, settings kept.
-12. `always-reachable off`: service gone, ProgramData folder gone, app still signed in.
+12. `always-reachable off` (same way as `on`): service gone, ProgramData folder gone, app still signed in.
 13. Uninstall: `sc.exe query SolinearNet` and `SolinearStream` both report "does not exist".
 14. Check your own `SunshineService` (port 47989) is untouched throughout.

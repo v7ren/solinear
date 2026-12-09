@@ -93,6 +93,12 @@ Flags: `--state <dir>` (required, tsnet state), `--token <secret>` (required), `
 `--control 127.0.0.1:<port>` (local API; `:0` picks one and logs it to stderr), `--login-server <url>` (Headscale),
 `--port 41643` (tsnet UDP port). Logs to stderr. Exits when stdin closes (spawn it with a piped stdin and drop the pipe on exit).
 
+Service mode, `--service <dir>` (Windows, `docs/plan-always-reachable.md`): state in `<dir>\state`, control port and
+a fresh token in `<dir>\attach\attach.json` (`{control, token}`), hosting remembered across restarts. Two extra
+requests: `GET /attach` (never ends; while open, tailnet agent requests go to the app, else a standby agent answers)
+and `POST /standby {info}` (the standby agent's `/info`; 409 when not hosting). Run from a console it exits when
+stdin closes.
+
 Every control request needs `Authorization: Bearer <token>`, else 401. Errors: `{"error": str}` with 4xx/5xx.
 
 | request | response |

@@ -244,18 +244,18 @@ pub struct Server {
 /// a plain child process as before.
 const SERVICE: &str = "SolinearStream";
 
-fn service_mode() -> bool {
+pub fn service_mode() -> bool {
     !MAC && crate::admin::is_admin()
 }
 
-fn sc(args: &[&str]) -> String {
+pub fn sc(args: &[&str]) -> String {
     store::quiet(Command::new("sc.exe").args(args)).output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
-fn service_state() -> String {
+pub fn service_state(name: &str) -> String {
     // "STATE : 4 RUNNING": the number is the same in every Windows language
-    let q = sc(&["query", SERVICE]);
+    let q = sc(&["query", name]);
     q.lines().find(|l| l.contains("STATE") && l.contains(':'))
         .and_then(|l| l.split(':').nth(1)).and_then(|v| v.split_whitespace().next()).unwrap_or("").to_string()
 }
@@ -263,7 +263,7 @@ fn service_state() -> String {
 /// For diagnostics: the Windows service's state number (4 = running), or why there is none.
 pub fn service_info() -> String {
     if !service_mode() { return "not used (plain process)".into(); }
-    match service_state().as_str() { "" => "not installed".into(), "4" => "running".into(), "1" => "stopped".into(), n => format!("state {n}") }
+    match service_state(SERVICE).as_str() { "" => "not installed".into(), "4" => "running".into(), "1" => "stopped".into(), n => format!("state {n}") }
 }
 
 fn service_install() -> io::Result<()> {
@@ -272,21 +272,28 @@ fn service_install() -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::NotFound, "sunshinesvc.exe missing"));
     }
     let bin = format!("\"{}\" \"{}\"", svc.display(), home().join("sunshine.conf").display());
+    // "always reachable" (always.rs) needs it at boot, before anyone signs in
+    let start = if crate::always::installed() { "auto" } else { "demand" };
     // create, or point an existing one at this install (a reinstall elsewhere, a new config path)
-    if service_state().is_empty() {
-        sc(&["create", SERVICE, "binPath=", &bin, "start=", "demand", "DisplayName=", "Solinear streaming server"]);
+    if service_state(SERVICE).is_empty() {
+        sc(&["create", SERVICE, "binPath=", &bin, "start=", start, "DisplayName=", "Solinear streaming server"]);
     } else {
-        sc(&["config", SERVICE, "binPath=", &bin]);
+        sc(&["config", SERVICE, "binPath=", &bin, "start=", start]);
     }
-    if service_state().is_empty() { Err(io::Error::other("couldn't register the streaming service")) } else { Ok(()) }
+    if service_state(SERVICE).is_empty() { Err(io::Error::other("couldn't register the streaming service")) } else { Ok(()) }
 }
 
 fn service_stop() {
     sc(&["stop", SERVICE]);
     for _ in 0..60 { // its ports must be free before it starts again
-        if matches!(service_state().as_str(), "1" | "") { return; }
+        if matches!(service_state(SERVICE).as_str(), "1" | "") { return; }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// "auto" or "demand"; nothing happens while the streaming service isn't registered (hosting off).
+pub fn stream_start_type(start: &str) {
+    sc(&["config", SERVICE, "start=", start]);
 }
 
 impl Server {
@@ -303,6 +310,9 @@ impl Server {
             service_install()?;
             sc(&["start", SERVICE]); // the service starts the server again whenever it exits
             return Ok(());
+        }
+        if !MAC && service_state(SERVICE) == "4" {
+            return Ok(()); // already up from boot (always.rs) and we aren't admin: a second server only fights it
         }
         *self.child.lock().unwrap() = Some(Self::spawn()?);
         if !self.watching.swap(true, Ordering::SeqCst) {
@@ -347,7 +357,7 @@ impl Server {
     /// Hosting turned off: stop it and unregister the service too (nothing left behind).
     pub fn remove(&self) {
         self.stop();
-        if service_mode() && !service_state().is_empty() {
+        if service_mode() && !service_state(SERVICE).is_empty() {
             sc(&["delete", SERVICE]);
         }
     }

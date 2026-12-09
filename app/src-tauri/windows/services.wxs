@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app registers its services itself (apollo.rs, always.rs); the MSI only looks after them
+  (docs/plan-always-reachable.md). Upgrade: stopped before files are replaced, SolinearNet started again, registration
+  and ProgramData kept. Uninstall (not an upgrade): both deleted, with the folder that holds the tailnet identity.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="SolinearServices" Guid="8B0E3C52-6D1A-4F7B-9E2D-5A4C1F8E7B31">
+        <RegistryValue Root="HKLM" Key="Software\Solinear" Name="services" Type="integer" Value="1" KeyPath="yes" />
+        <ServiceControl Id="StopSolinearNet" Name="SolinearNet" Stop="both" Wait="yes" />
+        <ServiceControl Id="StopSolinearStream" Name="SolinearStream" Stop="both" Wait="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <CustomAction Id="StartSolinearNet" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]sc.exe&quot; start SolinearNet" />
+    <CustomAction Id="DeleteSolinearNet" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]sc.exe&quot; delete SolinearNet" />
+    <CustomAction Id="DeleteSolinearStream" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]sc.exe&quot; delete SolinearStream" />
+    <CustomAction Id="DeleteSolinearNetData" Directory="TARGETDIR" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /d /c rmdir /s /q &quot;[CommonAppDataFolder]SolinearNet&quot;" />
+
+    <InstallExecuteSequence>
+      <Custom Action="DeleteSolinearNet" After="StopServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="DeleteSolinearStream" After="DeleteSolinearNet">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="DeleteSolinearNetData" After="DeleteSolinearStream">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="StartSolinearNet" Before="InstallFinalize">NOT REMOVE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
