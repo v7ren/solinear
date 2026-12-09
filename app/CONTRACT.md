@@ -37,6 +37,7 @@ app/
 | `choose_inbox` | - | settings (`inbox`: where received files go; a folder picker) |
 | `send_files` | `{ip, name, paths: [str]}` | `{ok, files}`; sends in the background (`transfer` events `{ip, done, total}`, toasts) |
 | `pick_and_send` | `{ip, name, folder: bool}` | the OS picker, then send_files (`{ok: false}` if cancelled) |
+| `activity` | - | this PC's last 50 activity entries `[{t, kind, who, detail}]`, newest first |
 | `play` | `{ip, name, screen: str|null}` | `{ok, error: str|null}` |
 
 Events Rust -> UI: `toast` (string), `state-changed` (no payload: call `state` again).
@@ -175,6 +176,13 @@ the screen being streamed (else the main screen) without starting a stream. Answ
 "image/jpeg", width, height}`, at most 1280 px wide, quality 70 (about 100 KB, under the helper's 1 MB relay limit);
 409 `{error: "locked"}` if the capture fails (a locked screen or secure desktop; on a Mac, missing Screen Recording permission); 500 `{error}` otherwise. Nothing is stored. No privacy setting forbids it (blackout and lock only apply to
 streams).
+
+`GET /activity?since=<unix ms>` (owner only: guests get 403) answers this PC's activity log (activity.rs) as a JSON
+array of `{t (unix ms), kind, who, detail}`, oldest first, only entries with `t > since` (default 0). Kinds:
+stream_start, stream_end (who = device, detail "owner" or "guest <login>"), guest_allow, guest_deny, guest_end,
+file, link (query string left out), peek, agent, ai (not screenshots or polling), wake. Kept in `activity.jsonl`
+in the app's data folder, at most 2000 lines (the oldest are dropped). The MCP tool `activity_since {host?, since?}`
+reads it; the Tauri command `activity` (no args) gives the UI the last 50, newest first.
 
 ## Stream presence, privacy, Waker heartbeat (presence.rs, privacy.rs)
 

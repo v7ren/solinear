@@ -170,6 +170,7 @@ impl Hooks for HostHooks {
         let (code, v) = crate::acp::task::global().call(op, body, &crate::acp::detect(), mcp, peer);
         if op == "start" && code == 200 {
             let who = body["device"].as_str().filter(|d| !d.is_empty()).unwrap_or(peer);
+            crate::activity::log("agent", who, "started a task");
             self.app.toast(&format!("Now running a task for {who} (Settings → Agent mode)."));
             crate::presence::popup(&self.app, &format!("Now running a task for {who}"));
         }
@@ -197,6 +198,7 @@ impl Hooks for HostHooks {
             let (login, dev) = (g.login.clone(), device.to_string());
             let ok = self.app.gate.ask(&g.login, device, guests::ASK_WAIT, now, move |id| app.guest_request(id, &login, &dev));
             self.app.emit("guests-changed", ());
+            crate::activity::log(if ok { "guest_allow" } else { "guest_deny" }, &g.login, device);
             if !ok {
                 return false;
             }
@@ -259,9 +261,13 @@ impl Hooks for HostHooks {
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
     }
+    fn activity(&self, since: u64) -> (u16, Value) {
+        (200, crate::activity::since(since))
+    }
     fn peek(&self, device: &str) -> (u16, Value) {
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
         if notice_due(&mut LAST.lock().unwrap(), Instant::now()) {
+            crate::activity::log("peek", device, "");
             crate::presence::popup(&self.app, &format!("{device} took a still picture of this screen"));
         }
         let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
@@ -282,7 +288,11 @@ impl Hooks for HostHooks {
                 _ => (400, json!({"error": "bad text"})),
             },
             "open" => match body["url"].as_str().filter(|u| web_link(u)) {
-                Some(u) => (200, json!({"opened": self.app.cfg_bool("open_links", false) && open_as_user(u)})),
+                Some(u) => {
+                    let opened = self.app.cfg_bool("open_links", false) && open_as_user(u);
+                    crate::activity::log("link", "another device", &format!("{}{}", u.split(['?', '#']).next().unwrap_or(""), if opened { "" } else { " (not opened: setting off)" })); // no query: it may hold secrets
+                    (200, json!({"opened": opened}))
+                }
                 None => (400, json!({"error": "bad link"})),
             },
             _ => {
@@ -294,6 +304,7 @@ impl Hooks for HostHooks {
                             let what = if n == 1 { "a file".to_string() } else { format!("{n} files") };
                             self.app.toast(&format!("Received {what} from {from} → {}", inbox.display()));
                             crate::presence::popup(&self.app, &format!("Received {what} from {from}"));
+                            crate::activity::log("file", from, &what);
                         }
                         (200, v)
                     }
@@ -314,6 +325,9 @@ impl Hooks for HostHooks {
         self.app.toast(&format!("An AI agent asks to: {summary}. Allow or deny it on your phone or in Solinear's settings."));
     }
     fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
+        if !["screenshot", "zoom", "ui/tree", "ui/find", "job/poll"].contains(&op) {
+            crate::activity::log("ai", body["from"].as_str().unwrap_or("AI agent"), &format!("{op} {}", body["command"].as_str().unwrap_or("")));
+        }
         {
             let mut seen = self.ai_noticed.lock().unwrap();
             if seen.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -379,6 +393,14 @@ impl App {
     }
 
     /// The pending requests, the guests and who streams now (for the host page).
+    /// The last 50 entries of this PC's activity log, newest first (This PC page).
+    pub fn activity(self: &Arc<Self>) -> R {
+        let mut v = crate::activity::since(0).as_array().cloned().unwrap_or_default();
+        v.reverse();
+        v.truncate(50);
+        Ok(Value::Array(v))
+    }
+
     pub fn guests(self: &Arc<Self>) -> R {
         let (list, now) = (guests::list(&self.cfg.lock().unwrap()), guests::now());
         let streaming = self.presence.guest();
@@ -451,6 +473,7 @@ impl App {
         if let Some((login, _)) = self.presence.guest() {
             self.gate.forget(&login);
             self.push_guests();
+            crate::activity::log("guest_end", &login, "ended by the owner");
             self.end_guests(Some(login), false);
         }
         self.guests()
@@ -680,6 +703,13 @@ impl App {
                 Ok(json!({"ok": true}))
             }
             "ai_hosts" => self.ai_hosts(),
+            "activity" => match (s("ip")?.as_str(), a["since"].as_u64().unwrap_or(0)) {
+                ("self", since) => Ok(crate::activity::since(since)),
+                (ip, since) => match self.net.agent("GET", ip, &format!("/activity?since={since}"), None, Duration::from_secs(15))? {
+                    (200, v) => Ok(v),
+                    (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
+                },
+            },
             "ai_call" => self.ai_call(&s("ip")?, &s("op")?, &a["body"]),
             "approve_status" => self.approve_status(&s("ip")?, &s("id")?),
             _ => Err("unknown command".into()),
@@ -966,6 +996,7 @@ impl App {
         let saved = self.cfg.lock().unwrap().get("wake").map(|w| w[&ip].clone()).unwrap_or_default();
         let macs: Vec<String> = saved["macs"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(String::from)).collect();
         let name = saved["name"].as_str().unwrap_or_default().to_string(); // shown on the waker's screen
+        crate::activity::log("wake", &name, &ip);
         if macs.is_empty() {
             return Err("Solinear doesn't know this PC's network card yet: connect to it once while it's on.".into());
         }
@@ -1653,6 +1684,7 @@ commands! {
     allow(kind: String);
     open_link(url: String);
     guests();
+    activity();
     guest_add(login: String, name: String, input: bool, clipboard: bool, files: bool, expires_in: Option<u64>, ask: bool);
     guest_remove(login: String);
     guest_answer(id: u64, allow: bool);

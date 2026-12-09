@@ -608,6 +608,20 @@ listen("guest-stream", () => loadGuests());
 setInterval(() => { if (S?.is_host) loadGuests(); }, 5000);   // time left, and a request that arrived while the window was away
 loadGuests();
 
+// ---------- activity (This PC): what happened on this computer lately ----------
+const ACT = { stream_start: "connected", stream_end: "disconnected", guest_allow: "guest let in", guest_deny: "guest refused", guest_end: "guest ended", file: "received", link: "link", peek: "looked at the screen", agent: "agent task", ai: "AI command", wake: "woke" };
+const ago = (t) => { const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`; };
+async function loadActivity() {
+  try {
+    const rows = await invoke("activity");
+    $("activityList").replaceChildren(...(rows.length ? rows.map((x) => h("div.guest-row", {},
+      h("div.grow", {}, h("b", {}, x.who || "?"), " " + (ACT[x.kind] || x.kind), x.detail && h("span.muted.small", {}, "  " + x.detail)),
+      h("span.mono.tiny.muted", {}, ago(x.t)))) : [h("p.muted.small", {}, "Nothing yet.")]));
+  } catch (e) { /* nothing to show */ }
+}
+setInterval(loadActivity, 10000);
+loadActivity();
+
 // ---------- updates (builds from GitHub): the strip at the bottom of the sidebar ----------
 // state: ready (Build N is ready) | dl (downloading, installing) | err (failed, Retry)
 const upd = { current: null, build: null, notes: "", state: "ready", err: "", p: null, dismissed: null };
