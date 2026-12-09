@@ -259,6 +259,18 @@ impl Hooks for HostHooks {
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
     }
+    fn peek(&self, device: &str) -> (u16, Value) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        if notice_due(&mut LAST.lock().unwrap(), Instant::now()) {
+            crate::presence::popup(&self.app, &format!("{device} took a still picture of this screen"));
+        }
+        let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
+        match control::peek(&control::target(out.as_deref())) {
+            Ok(v) => (200, v),
+            Err(e) if e.starts_with("locked") => (409, json!({"error": "locked", "detail": e})),
+            Err(e) => (500, json!({"error": e})),
+        }
+    }
     fn share(&self, op: &str, body: &Value) -> (u16, Value) {
         match op {
             "clip/get" => {
@@ -311,6 +323,15 @@ impl Hooks for HostHooks {
         }
         self.app.ai_local(op, body)
     }
+}
+
+/// True at most once per 30 s (a Peek's refreshes shouldn't pop up each time).
+fn notice_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    let due = last.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30));
+    if due {
+        *last = Some(now);
+    }
+    due
 }
 
 impl App {
@@ -1642,6 +1663,14 @@ commands! {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn peek_notice_once_per_30_seconds() {
+        let (mut last, t0) = (None, Instant::now());
+        assert!(super::notice_due(&mut last, t0));
+        assert!(!super::notice_due(&mut last, t0 + Duration::from_secs(29)));
+        assert!(super::notice_due(&mut last, t0 + Duration::from_secs(30)));
+    }
+
     use super::*;
 
     #[test]
