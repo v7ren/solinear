@@ -100,7 +100,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, sign_in, switch_account, set_hosting, hosts, wake, host_action, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
+            state, sign_in, switch_account, set_hosting, hosts, wake, host_action, agent_call, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
             update_check, update_install, update_progress, set_ai, set_agent_mode, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, activity, guest_add, guest_remove, guest_answer, guest_end, choose_inbox, set_open_links, send_files, pick_and_send, allow, diagnostics
         ])
         .build(context())

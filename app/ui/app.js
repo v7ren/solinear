@@ -217,10 +217,10 @@ $("scanBtn").onclick = async (e) => {
 const restarts = new Map();
 const behind = (host) => latestBuild() > 0 && !host.this_device && (host.build || 0) < latestBuild();  // runs an older Solinear
 const hostMenu = (host) => {
-  const items = [["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : []),
+  const items = [...(host.agents?.length ? [["doit", "Do it for me"]] : []), ["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : []),
     ...(host.update === 1 && behind(host) ? [["update", "Update"]] : [])];
   const pop = h("div.menu", { hidden: true }, items.map(([act, label]) =>
-    Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })),
+    Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; act === "doit" ? doItDlg(host) : confirmAct(host, act, label); } })),
     host.this_device && Object.assign(h("button", { role: "menuitem" }, "Copy diagnostics"), { onclick: () => { pop.hidden = true; copyDiag(); } }));  // this app's report, so only on this PC's own row
   const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down, copy diagnostics" }, "⋮");
   b.onclick = (e) => { e.stopPropagation(); const open = pop.hidden; closeMenus(); pop.hidden = !open; };
@@ -247,6 +247,71 @@ addEventListener("keydown", (e) => {
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   }
 });
+// "Do it for me": a task in plain words for an AI agent on that PC (Agent mode there); progress and its questions come back here.
+function doItDlg(host) {
+  let id = null, since = 0, running = false, closed = false, last = null;
+  const tools = new Map();
+  const call = (op, body) => invoke("agent_call", { ip: host.ip, op, body }).catch((e) => { throw String(e).replace(/^\d+:/, ""); });
+  const pick = h("select", { "aria-label": "Agent" }, host.agents.map((a) => h("option", { value: a.id }, a.label)));
+  const task = h("textarea", { rows: 4, placeholder: "What should it do? e.g. “Move my screenshots into a folder”", "aria-label": "Task", style: "width:100%;box-sizing:border-box;background:var(--well);color:var(--text);border:1px solid #2a2a2a;padding:6px 8px" });
+  const log = h("div", { "aria-live": "polite", style: "max-height:260px;overflow:auto;margin-top:8px;font-size:13px" });
+  const note = h("p.muted.tiny", {}, "");
+  const go = h("button.btn", {}, "Start"), stop = h("button.btn.stop", { hidden: true }, "Stop"), x = h("button.btn-line", {}, "Close");
+  const add = (t, cls = "") => { last = null; const d = h("div" + cls, { style: "margin:6px 0" }, t); log.append(d); log.scrollTop = log.scrollHeight; return d; };
+  const busy = (on) => { running = on; go.hidden = on; stop.hidden = !on; task.disabled = pick.disabled = on; };
+  const close = () => { closed = true; if (running && id) call("cancel", { id }).catch(() => {}); back.remove(); };
+  const ask = (e) => {
+    const done = (allow, card) => { card.querySelector(".apr").remove(); card.append(allow ? "Allowed." : "Denied."); call("permission", { id, request_id: e.request_id, allow }).catch((er) => fail(`Couldn't answer: ${er}`)); };
+    const yes = h("button.btn", {}, "Approve"), no = h("button.btn-line", {}, "Deny");
+    const card = h("div.err", { role: "alert" }, h("b", {}, "It asks: "), e.title || "to continue", h("div.apr", { style: "display:flex;gap:8px;margin-top:6px" }, yes, no));
+    yes.onclick = () => done(true, card); no.onclick = () => done(false, card);
+    log.append(card); log.scrollTop = log.scrollHeight; yes.focus();
+  };
+  const event = (e) => {
+    since = e.seq;
+    if (e.kind === "text") { if (!last) last = add(""); last.append(e.text); }
+    else if (e.kind === "tool") {
+      let d = tools.get(e.id);
+      if (!d) { d = add("", ".muted"); d.title = ""; tools.set(e.id, d); }
+      d.title = e.title || d.title;
+      d.textContent = (e.status === "completed" ? "✓ " : e.status === "failed" ? "✗ " : "▸ ") + d.title;
+    } else if (e.kind === "permission") { last = null; ask(e); }
+    else if (e.kind === "done") { busy(false); note.textContent = e.stop_reason === "cancelled" ? "Stopped." : "Done."; go.textContent = "Send"; task.value = ""; task.placeholder = "Follow-up…"; }
+    else if (e.kind === "error") { busy(false); note.textContent = `Error: ${e.message}`; }
+  };
+  const poll = async () => {
+    let fails = 0;
+    while (!closed && running) {
+      try {
+        const evs = await call("events", { id, since, wait_s: 25 });
+        fails = 0;
+        for (const e of evs) if (e.seq > since) event(e);
+        if (!evs.length) await new Promise((r) => setTimeout(r, 1500));
+      } catch (er) {
+        if (++fails > 3) { busy(false); note.textContent = `Lost the connection: ${er}`; return; }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+  };
+  go.onclick = async () => {
+    const text = task.value.trim();
+    if (!text) return;
+    go.disabled = true;
+    try {
+      if (id) await call("reply", { id, prompt: text }); else id = (await call("start", { agent: pick.value, prompt: text })).id;
+      add(text, ".muted"); note.textContent = "Working…"; busy(true); poll();
+    } catch (er) { note.textContent = String(er); }
+    go.disabled = false;
+  };
+  stop.onclick = () => call("cancel", { id }).catch((er) => fail(`Couldn't stop: ${er}`));
+  x.onclick = close;
+  const back = h("div.modal", {}, h("div.dlg", { role: "dialog", "aria-label": `Do it for me on ${host.name}`, style: "width:460px;max-width:92vw" },
+    h("p", {}, h("b", {}, `Do it for me · ${host.name}`)),
+    host.agents.length > 1 ? pick : h("p.muted.tiny", {}, host.agents[0].label), task, log, note,
+    h("div.row", {}, x, stop, go)));
+  openDlg(back);
+  task.focus();
+}
 function confirmDlg(text, sub, yesLabel, onYes) {
   const close = () => back.remove();
   const back = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": text },
