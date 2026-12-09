@@ -291,6 +291,11 @@ fn service_stop() {
     }
 }
 
+/// "Always reachable" is on and its streaming service is already running.
+fn served_from_boot() -> bool {
+    crate::always::installed() && service_state(SERVICE) == "4"
+}
+
 /// "auto" or "demand"; nothing happens while the streaming service isn't registered (hosting off).
 pub fn stream_start_type(start: &str) {
     sc(&["config", SERVICE, "start=", start]);
@@ -311,8 +316,8 @@ impl Server {
             sc(&["start", SERVICE]); // the service starts the server again whenever it exits
             return Ok(());
         }
-        if !MAC && service_state(SERVICE) == "4" {
-            return Ok(()); // already up from boot (always.rs) and we aren't admin: a second server only fights it
+        if served_from_boot() {
+            return Ok(()); // we aren't admin: a second server only fights it
         }
         *self.child.lock().unwrap() = Some(Self::spawn()?);
         if !self.watching.swap(true, Ordering::SeqCst) {
@@ -336,7 +341,7 @@ impl Server {
             sc(&["start", SERVICE]);
             return Ok(());
         }
-        if !MAC && service_state(SERVICE) == "4" {
+        if served_from_boot() {
             return Ok(()); // as in start(): not ours to restart without admin
         }
         let mut g = self.child.lock().unwrap();

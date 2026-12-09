@@ -51,8 +51,10 @@ runs as SYSTEM and can type on the sign-in screen (existing behaviour of `Soline
    process that grabs port 57980 from receiving the owner's requests.
 3. No service registered: spawn the helper as a child, exactly as today. The same for another Windows user who
    may not read `attach.json` (they have an identity of their own).
-   Registered but not answering: wait 30 s (starting it if the app is admin), then show an error. No child helper
-   then: it would be a second node on the same key.
+   Registered but not answering: wait 3 s (starting it if the app is admin), then spawn the child so the app still
+   works, and keep looking. When the service answers, the child is stopped and the app switches to it. Known limit:
+   a service that is running but answers late leaves two nodes on one key for those seconds, and a service that
+   stays running with a dead control API leaves them until a restart.
 4. Service restarted (update, crash): the app re-reads `attach.json` and carries on.
 
 The stream ports stay open across the hand-over, so signing in from a phone does not drop that stream.
@@ -75,8 +77,11 @@ The app registers the services; the MSI only looks after them.
 | MSI action | What happens |
 |---|---|
 | install | nothing is registered |
-| upgrade | `SolinearNet` is stopped before files are replaced, started again after; registration and ProgramData stay |
+| upgrade | both services are stopped before files are replaced; `SolinearNet`, and `SolinearStream` if auto start, are started again; registration and ProgramData stay |
 | uninstall | both services stopped and deleted, `%ProgramData%\SolinearNet` (node key) removed |
+
+The app refreshes the standby `/info` on its hosting heartbeat. Known limits: changes made while the app is closed
+are not seen, and network card addresses are read once per app run.
 
 ## Security surface
 - **New at boot:** the tailnet node and stream forwards are up with nobody signed in. Access is by tailnet identity,
@@ -112,7 +117,11 @@ ACL arguments); `candle`/`light` compile of the WiX fragment.
 9. In the app (signed in): switch hosting off, restart: the PC must refuse connections. Switch it on again.
 10. Check the path from the phone before logon is "direct"; if relayed, add an inbound UDP firewall rule for
     `solinear-net.exe`.
-11. Install a newer MSI over it: `SolinearNet` is running again afterwards, settings kept.
+11. Quit Solinear, install a newer MSI over it by hand and do **not** open the app: `sc.exe query SolinearNet` and
+    `sc.exe query SolinearStream` both say `RUNNING`, and the phone can still stream. Settings are kept.
+    Then the fallback: quit Solinear, `sc.exe config SolinearNet start= disabled`, `sc.exe stop SolinearNet`, open
+    Solinear: the window appears within a few seconds, signed in. `sc.exe config SolinearNet start= auto`,
+    `sc.exe start SolinearNet`: the app switches over (one `solinear-net.exe` left).
 12. `always-reachable off` (same way as `on`): service gone, ProgramData folder gone, app still signed in.
 13. Uninstall: `sc.exe query SolinearNet` and `SolinearStream` both report "does not exist".
 14. Check your own `SunshineService` (port 47989) is untouched throughout.

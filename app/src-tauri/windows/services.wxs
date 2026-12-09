@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The app registers its services itself (apollo.rs, always.rs); the MSI only looks after them
-  (docs/plan-always-reachable.md). Upgrade: stopped before files are replaced, SolinearNet started again, registration
+  (docs/plan-always-reachable.md). Upgrade: stopped before files are replaced and started again (the streaming service
+  only if it is auto start), registration
   and ProgramData kept. Uninstall (not an upgrade): both deleted, with the folder that holds the tailnet identity.
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
@@ -16,6 +17,9 @@
 
     <CustomAction Id="StartSolinearNet" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
                   ExeCommand="&quot;[System64Folder]sc.exe&quot; start SolinearNet" />
+    <!-- only when "always reachable" set it to auto start; otherwise the app starts it when it opens -->
+    <CustomAction Id="StartSolinearStream" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /d /c [System64Folder]sc.exe qc SolinearStream | [System64Folder]findstr.exe AUTO_START &amp;&amp; [System64Folder]sc.exe start SolinearStream" />
     <CustomAction Id="DeleteSolinearNet" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
                   ExeCommand="&quot;[System64Folder]sc.exe&quot; delete SolinearNet" />
     <CustomAction Id="DeleteSolinearStream" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
@@ -27,7 +31,8 @@
       <Custom Action="DeleteSolinearNet" After="StopServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="DeleteSolinearStream" After="DeleteSolinearNet">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="DeleteSolinearNetData" After="DeleteSolinearStream">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
-      <Custom Action="StartSolinearNet" Before="InstallFinalize">NOT REMOVE</Custom>
+      <Custom Action="StartSolinearStream" Before="InstallFinalize">NOT REMOVE</Custom>
+      <Custom Action="StartSolinearNet" Before="StartSolinearStream">NOT REMOVE</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

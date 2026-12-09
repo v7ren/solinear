@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -44,6 +46,11 @@ func startService(dir, hostname, loginServer string) (func(), error) {
 			return nil, err
 		}
 	}
+	// a crash leaves the last port and token behind: gone before anything can read them as current
+	file := filepath.Join(attach, "attach.json")
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	if f, err := os.Create(filepath.Join(state, "net.log")); err == nil {
 		log.SetOutput(&cappedLog{f: f, max: 4 << 20})
 	}
@@ -57,7 +64,6 @@ func startService(dir, hostname, loginServer string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	file := filepath.Join(attach, "attach.json")
 	if err := writeAttach(file, n.Addr.String(), token); err != nil {
 		n.Close()
 		return nil, err

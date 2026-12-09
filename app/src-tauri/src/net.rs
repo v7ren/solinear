@@ -121,18 +121,20 @@ impl Net for Stub {
     }
 }
 
-/// Where the control API is, and what to say again after the service restarted.
+/// Where the control API is, and what to say again when the service restarts or takes over.
+#[derive(Default)]
 struct Link {
     target: Mutex<(String, String)>, // (127.0.0.1:port, token)
     replay: Mutex<BTreeMap<&'static str, Value>>,
+    /// attach.json when it is the service
+    service: Mutex<Option<PathBuf>>,
+    /// our own child, when it isn't
+    proc: Mutex<Option<(Child, ChildStdin)>>,
 }
 
 /// The running `solinear-net` and its local control API: our child, or the SolinearNet service we attached to.
 pub struct Helper {
     link: Arc<Link>,
-    /// attach.json when it is the service
-    service: Option<PathBuf>,
-    proc: Mutex<Option<(Child, ChildStdin)>>,
 }
 
 fn read_attach(file: &Path) -> Option<(String, String)> {
@@ -171,9 +173,8 @@ enum Next {
     Wait,
 }
 
-/// Registered means the service owns this PC's identity: our own helper would be a second node on the same key, and
-/// the two fight over every connection. Only a Windows user who may not read attach.json (not the one who turned it
-/// on, so with an identity of their own) gets their own helper then.
+/// Registered means the service should carry this PC's identity, so it gets a moment to come up. A Windows user who
+/// may not read attach.json (not the one who turned it on) has an identity of their own.
 fn next(state: &str, denied: bool) -> Next {
     match state {
         "" => Next::Own,
@@ -183,18 +184,43 @@ fn next(state: &str, denied: bool) -> Next {
     }
 }
 
-/// None: no service for us, start our own helper. Err: there is one but it doesn't answer.
-fn service_helper() -> Result<Option<Helper>, String> {
+fn kill_child(link: &Link) {
+    if let Some((mut child, mut stdin)) = link.proc.lock().unwrap().take() {
+        let _ = stdin.flush();
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait(); // its UDP port and state dir must be free before an elevated copy starts its own
+    }
+}
+
+/// Switch to a service's helper, if its attach.json is readable and it answers. Our own child goes: two nodes on one
+/// identity fight over every connection.
+fn take_over(link: &Arc<Link>, file: &Path) -> bool {
+    let Some((addr, token)) = read_attach(file) else { return false };
+    let r = client(Some(Duration::from_secs(2))).get(format!("http://{addr}/status")).header("Authorization", format!("Bearer {token}")).call();
+    if !r.is_ok_and(|r| r.status() == 200) {
+        return false;
+    }
+    kill_child(link);
+    *link.target.lock().unwrap() = (addr, token);
+    *link.service.lock().unwrap() = Some(file.into());
+    lease(link.clone(), file.into());
+    true
+}
+
+/// Attach to the service if it comes up within a moment. This runs before there is a window, so no long waits: the
+/// second value says to keep looking while our own helper stands in.
+fn service_helper() -> (Option<Helper>, bool) {
     let file = crate::always::attach_file();
-    let end = Instant::now() + Duration::from_secs(30); // covers a boot-time start and a restart after a crash
+    let end = Instant::now() + Duration::from_secs(3);
     loop {
         let state = crate::always::state();
         let denied = std::fs::File::open(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
         match next(&state, denied) {
-            Next::Own => return Ok(None),
+            Next::Own => return (None, false),
             Next::Attach => {
                 if let Some(h) = Helper::attach(file.clone()) {
-                    return Ok(Some(h));
+                    return (Some(h), false);
                 }
             }
             Next::Wait if state == "1" => {
@@ -203,10 +229,23 @@ fn service_helper() -> Result<Option<Helper>, String> {
             Next::Wait => {}
         }
         if Instant::now() > end {
-            return Err("Solinear's network service isn't answering. Restart the PC, or turn it off from an administrator prompt: solinear always-reachable off".into());
+            return (None, true);
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// shortcut: a stream this PC is playing through our own helper drops when the service takes over (rare: it was
+/// down when Solinear started and came back mid-stream).
+fn watch_for_service(link: Arc<Link>) {
+    std::thread::spawn(move || {
+        while link.proc.lock().unwrap().is_some() { // None: the app is closing
+            std::thread::sleep(Duration::from_secs(2));
+            if crate::always::state() == "4" && take_over(&link, &crate::always::attach_file()) {
+                break;
+            }
+        }
+    });
 }
 
 fn helper_exe() -> Option<PathBuf> {
@@ -223,21 +262,15 @@ impl Helper {
         let v = self.ok("GET", &format!("/ping?ip={ip}"), None)?;
         Ok((v["relay"].as_str().map(Into::into), v["relay_name"].as_str().map(Into::into)))
     }
-    /// Use a service's helper, if its attach.json is readable and it answers.
     fn attach(file: PathBuf) -> Option<Helper> {
-        let (addr, token) = read_attach(&file)?;
-        let r = client(Some(Duration::from_secs(5))).get(format!("http://{addr}/status")).header("Authorization", format!("Bearer {token}")).call().ok()?;
-        if r.status() != 200 {
-            return None;
-        }
-        let link = Arc::new(Link { target: Mutex::new((addr, token)), replay: Mutex::default() });
-        lease(link.clone(), file.clone());
-        Some(Helper { link, service: Some(file), proc: Mutex::new(None) })
+        let link = Arc::new(Link::default());
+        take_over(&link, &file).then_some(Helper { link })
     }
 
-    /// The service's helper when it is registered, else our own child.
+    /// The service's helper when it answers, else our own child: never none because of the service.
     pub fn start(login_server: Option<&str>) -> Result<Helper, String> {
-        if let Some(h) = service_helper()? {
+        let (service, watch) = service_helper();
+        if let Some(h) = service {
             return Ok(h);
         }
         let exe = helper_exe().ok_or("The network helper (solinear-net) is missing. Reinstall Solinear.")?;
@@ -256,8 +289,11 @@ impl Helper {
         }
         let mut child = store::quiet(&mut c).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log).spawn().map_err(|e| e.to_string())?;
         let stdin = child.stdin.take().expect("piped"); // the helper exits when this closes, i.e. when we die
-        let link = Arc::new(Link { target: Mutex::new((format!("127.0.0.1:{port}"), token)), replay: Mutex::default() });
-        Ok(Helper { link, service: None, proc: Mutex::new(Some((child, stdin))) })
+        let link = Arc::new(Link { target: Mutex::new((format!("127.0.0.1:{port}"), token)), proc: Mutex::new(Some((child, stdin))), ..Default::default() });
+        if watch {
+            watch_for_service(link.clone());
+        }
+        Ok(Helper { link })
     }
 
     fn call(&self, method: &str, path: &str, body: Option<Value>, timeout: Duration) -> Result<(u16, Value), String> {
@@ -275,7 +311,7 @@ impl Helper {
                 Ok(mut r) => return Ok((r.status().as_u16(), r.body_mut().read_json().unwrap_or(Value::Null))),
                 Err(ureq::Error::ConnectionFailed | ureq::Error::Io(_)) if Instant::now() < end => {
                     // a restarted service has a new port and token
-                    if let Some(t) = self.service.as_deref().and_then(read_attach) {
+                    if let Some(t) = self.link.service.lock().unwrap().as_deref().and_then(read_attach) {
                         *self.link.target.lock().unwrap() = t;
                     }
                     std::thread::sleep(Duration::from_millis(200))
@@ -374,7 +410,7 @@ impl Net for Helper {
         }
     }
     fn persistent(&self) -> bool {
-        self.service.is_some()
+        self.link.service.lock().unwrap().is_some()
     }
     fn standby(&self, info: &Value) {
         let body = json!({"info": info});
@@ -382,12 +418,7 @@ impl Net for Helper {
         let _ = self.ok("POST", "/standby", Some(body));
     }
     fn stop(&self) {
-        if let Some((mut child, mut stdin)) = self.proc.lock().unwrap().take() {
-            let _ = stdin.flush();
-            drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait(); // its UDP port and state dir must be free before an elevated copy starts its own
-        }
+        kill_child(&self.link);
     }
 }
 
@@ -403,11 +434,11 @@ mod tests {
     }
 
     #[test]
-    fn own_helper_only_without_a_service_of_ours() {
+    fn waits_only_for_a_service_of_ours() {
         assert_eq!(next("", false), Next::Own);
         assert_eq!(next("4", false), Next::Attach);
         for stopped_or_changing in ["1", "2", "3"] {
-            assert_eq!(next(stopped_or_changing, false), Next::Wait); // never a second node on the same key
+            assert_eq!(next(stopped_or_changing, false), Next::Wait);
         }
         assert_eq!(next("4", true), Next::Own); // another Windows user
     }
@@ -419,8 +450,8 @@ mod tests {
         assert!(read_attach(&attach_json("10.0.0.1:80")).is_none()); // only ever loopback
     }
 
-    #[test]
-    fn attaches_to_a_service_holds_the_lease_and_sends_it_hosting() {
+    /// A stand-in service: attach.json for it, and the paths it was asked for.
+    fn fake_service() -> (PathBuf, mpsc::Receiver<String>) {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -431,13 +462,34 @@ mod tests {
                 let _ = r.respond(tiny_http::Response::from_string("{}"));
             }
         });
-        let h = Helper::attach(attach_json(&format!("127.0.0.1:{port}"))).expect("attached");
+        (attach_json(&format!("127.0.0.1:{port}")), rx)
+    }
+
+    fn assert_asked(rx: &mpsc::Receiver<String>, wanted: &[&str]) {
+        let seen: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(1500)).ok()).take(8).collect();
+        for want in wanted {
+            assert!(seen.iter().any(|u| u == want), "{want} missing in {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_service_that_comes_up_late_takes_over_and_learns_hosting() {
+        let (file, rx) = fake_service();
+        let h = Helper { link: Arc::default() }; // stands for our own helper, already told to host
+        h.link.replay.lock().unwrap().insert("/host", json!({"enabled": true}));
+        assert!(!h.persistent());
+        assert!(take_over(&h.link, &file));
+        assert!(h.persistent());
+        assert_asked(&rx, &["/status", "/attach", "/host"]);
+    }
+
+    #[test]
+    fn attaches_to_a_service_holds_the_lease_and_sends_it_hosting() {
+        let (file, rx) = fake_service();
+        let h = Helper::attach(file).expect("attached");
         assert!(h.persistent());
         h.host(true, "me@x.com", "127.0.0.1:57980", "s").unwrap();
         h.stop(); // not our process: nothing to kill
-        let seen: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(1500)).ok()).take(8).collect();
-        for want in ["/status", "/attach", "/host"] {
-            assert!(seen.iter().any(|u| u == want), "{want} missing in {seen:?}");
-        }
+        assert_asked(&rx, &["/status", "/attach", "/host"]);
     }
 }

@@ -437,11 +437,15 @@ func plainDial(ctx context.Context, network, addr string) (net.Conn, error) {
 func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 	var proxy http.Handler
 	if enabled {
-		if owner == "" || agent == "" {
-			return errors.New("owner and agent are required")
-		}
 		target, err := url.Parse("http://" + agent)
-		if err != nil {
+		if owner == "" || agent == "" {
+			err = errors.New("owner and agent are required")
+		}
+		if err != nil { // a bad request still ends the old hosting
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.setProxy(nil)
+			a.closeHost()
 			return err
 		}
 		proxy = agentProxy(target, secret, func(r *http.Request) (string, string) { return a.whoOf(r.RemoteAddr) })

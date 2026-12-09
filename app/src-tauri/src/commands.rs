@@ -467,7 +467,8 @@ impl App {
             let _ = o.kill();
         }
         // "always reachable": the streaming service stays up for the sign-in screen
-        if !(self.net.persistent() && apollo::service_mode()) {
+        // (also while our own helper stands in for the network service: installed() rather than net.persistent())
+        if !(crate::always::installed() && apollo::service_mode()) {
             self.server.stop();
         }
         self.net.stop();
@@ -706,16 +707,27 @@ impl App {
     }
 
     // --- hosting ---
+    /// Tell the network service what `/info` should say while nobody is signed in. Called on presence.rs's heartbeat,
+    /// so renames and new screens get there, and so does a service that took over after hosting started.
+    pub fn refresh_standby(self: &Arc<Self>) {
+        if !self.net.persistent() {
+            return;
+        }
+        let Ok(Status { name: Some(name), .. }) = self.net.status() else { return };
+        let hooks = HostHooks { app: self.clone(), name, ai_noticed: Mutex::new(None) };
+        self.net.standby(&standby_info(hooks.info()));
+    }
+
     fn start_hosting(self: &Arc<Self>, me: &Status) -> Result<(), String> {
         let mut slot = self.agent.lock().unwrap();
         if slot.is_some() {
             return Ok(());
         }
         let (Some(login), Some(ip)) = (me.login.clone(), me.ip.clone()) else { return Err("Not signed in.".into()) };
-        let hooks = Arc::new(HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default(), ai_noticed: Mutex::new(None) });
+        let hooks = HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default(), ai_noticed: Mutex::new(None) };
         let secret = uuid::Uuid::new_v4().simple().to_string();
         let bind = self.net.agent_bind(&ip);
-        let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: hooks.clone(), secret: Some(secret.clone()), approvals: self.approvals.clone() });
+        let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: Arc::new(hooks), secret: Some(secret.clone()), approvals: self.approvals.clone() });
         // raises if the port is taken (another copy is hosting); the server isn't started then
         *slot = Some(agent::serve(&bind, agent).map_err(err)?);
         let mut cfg = self.cfg.lock().unwrap().clone(); // self-heal: rewrite config and login before each start
@@ -730,9 +742,6 @@ impl App {
                     apollo::grant_all_perms(&c);
                 });
                 *self.cfg.lock().unwrap() = cfg;
-                if self.net.persistent() {
-                    self.net.standby(&standby_info(hooks.info()));
-                }
                 self.push_guests();
                 let host = me.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(moonlight::hostname);
                 crate::presence::watch(self, login, host);

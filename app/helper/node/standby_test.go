@@ -101,3 +101,18 @@ func TestHostingOffIsForgotten(t *testing.T) {
 		t.Fatal("host.json survived turning hosting off")
 	}
 }
+
+type closed bool
+
+func (c *closed) Close() error { *c = true; return nil }
+
+func TestBadHostRequestStillEndsOldHosting(t *testing.T) {
+	who := "me@x.com"
+	a := serviceApp(t, &who)
+	var old closed
+	a.host = &group{}
+	a.host.add(&old)
+	if a.setHost(true, "", "", "") == nil || !bool(old) || a.host != nil {
+		t.Fatal("old host still open", old, a.host)
+	}
+}

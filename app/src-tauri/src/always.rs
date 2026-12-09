@@ -120,13 +120,24 @@ fn enable() -> Result<(), String> {
     if !installed() {
         return Err("Windows didn't register the service.".into());
     }
-    let up = set_up(&identity, &sid);
-    if up.is_err() {
-        let _ = stop(); // delete alone would leave a started node running
-        sc(&["delete", SERVICE]);
-        let _ = std::fs::remove_dir_all(root());
+    set_up(&identity, &sid).map_err(|why| {
+        undo(why, stop(), || {
+            sc(&["delete", SERVICE]);
+            let _ = std::fs::remove_dir_all(root());
+        })
+    })
+}
+
+/// After a failed `on`: remove what it made, but only once the node is stopped (deleting a running service leaves it
+/// running, now with nothing to turn it off by).
+fn undo(why: String, stopped: Result<(), String>, remove: impl FnOnce()) -> String {
+    match stopped {
+        Ok(()) => {
+            remove();
+            why
+        }
+        Err(e) => format!("{why} {e} Left in place: the {SERVICE} service and {}. Restart the PC, then run: solinear always-reachable off", root().display()),
     }
-    up
 }
 
 fn set_up(identity: &Path, sid: &str) -> Result<(), String> {
@@ -237,6 +248,15 @@ mod tests {
         let a = lock_args("r");
         assert!(a.contains(&"/inheritance:r".to_string()) && !a.iter().any(|x| x.contains("S-1-5-32-545") || x.contains("S-1-1-0")));
         assert_eq!(share_args("a", "S-1-5-21-9"), ["a", "/grant:r", "*S-1-5-21-9:(OI)(CI)R"]);
+    }
+
+    #[test]
+    fn a_service_that_will_not_stop_is_left_in_place_and_reported() {
+        let mut removed = false;
+        assert_eq!(undo("x".into(), Ok(()), || removed = true), "x");
+        assert!(removed);
+        let m = undo("x".into(), Err("stuck".into()), || panic!("removed a running service"));
+        assert!(m.contains("stuck") && m.contains("Left in place") && m.contains(SERVICE));
     }
 
     #[test]
