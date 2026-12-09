@@ -287,7 +287,7 @@ function hostCard(host) {
   if (streaming && live.screen && screens[live.screen - 1]) ui.screen = screens[live.screen - 1].id;  // show what's on screen
 
   const restarting = restarts.has(host.ip);
-  const badge = restarting ? "Restarting…" : host.online ? (host.path || `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms} ms` : ""}`) : host.wakeable ? "Asleep" : "Offline";
+  const badge = restarting ? "Restarting…" : host.online ? (host.path || `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms} ms` : ""}`) : host.state_text || (host.wakeable ? "Asleep" : "Offline");
   const pick = host.shared ? h("span.single", {}, `Shared by ${host.owner || "someone"}`)
     : screens.length > 1
     ? h("div.seg.sm", { role: "group", "aria-label": "Screen" }, screens.map((s, i) => {
@@ -514,6 +514,7 @@ async function loadAdvanced() {
 listen("toast", (e) => toast(e.payload, /^(Couldn't|Stream error|Update failed|Start at login:)|tried to connect/.test(e.payload)));
 listen("state-changed", () => { hostSig = ""; refresh(); });
 listen("session-changed", () => loadHosts(true).then(paintStrip));
+listen("hosts-changed", () => loadHosts(true));
 listen("play-stage", (e) => {
   const ui = hostUi.get(e.payload.ip);
   if (ui?.busy && e.payload.run === ui.run) { ui.stage = e.payload.text; ui.repaint?.(); }  // not a cancelled attempt's
