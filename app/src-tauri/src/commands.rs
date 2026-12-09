@@ -973,10 +973,19 @@ impl App {
             }
             w
         };
-        let waker = all.iter().any(|p| p.online && p.name.starts_with(WAKER));
-        let asleep: Vec<Value> = all.iter().filter(|p| !p.shared && !found.iter().any(|h| h["ip"] == p.ip.as_str()))
+        let waker_peer = all.iter().find(|p| p.online && p.name.starts_with(WAKER));
+        let waker = waker_peer.is_some();
+        let mut asleep: Vec<Value> = all.iter().filter(|p| !p.shared && !found.iter().any(|h| h["ip"] == p.ip.as_str()))
             .filter_map(|p| saved.get(&p.ip).map(|s| json!({"name": s["name"], "os": s["os"], "ip": p.ip, "online": false, "wakeable": waker})))
             .collect();
+        // same as Android: a waker that answers `ping` with version 2+ also answers `state` (why each PC is off)
+        if let (Some(w), false) = (waker_peer, asleep.is_empty()) {
+            let v2 = self.net.udp(&w.ip, 9, "ping").ok().and_then(|r| r.strip_prefix(WAKER)?.trim().parse::<u32>().ok()) >= Some(2);
+            let states = if v2 { waker_states(&self.net.udp(&w.ip, 9, "state").unwrap_or_default()) } else { Default::default() };
+            for a in &mut asleep {
+                a["state_text"] = states.get(a["ip"].as_str().unwrap_or_default()).and_then(|(st, secs)| waker_line(st, *secs)).into();
+            }
+        }
         found.extend(asleep);
         Ok(Value::Array(found))
     }
@@ -1693,8 +1702,44 @@ commands! {
     pick_and_send(ip: String, name: String, folder: bool);
 }
 
+/// The waker's `state` reply: one `<tailnet-ip> <on|sleep|off|quiet|gone> <seconds> [arp=..]` line per host.
+fn waker_states(reply: &str) -> std::collections::HashMap<String, (String, u64)> {
+    reply.lines().filter_map(|l| {
+        let mut t = l.split_whitespace();
+        Some((t.next()?.to_string(), (t.next()?.to_string(), t.next()?.parse().ok()?)))
+    }).collect()
+}
+
+/// What an offline PC's card says, from the waker's view of it (same wording as Android).
+fn waker_line(state: &str, secs: u64) -> Option<String> {
+    let age = if secs < 3600 { format!("{} min", (secs / 60).max(1)) } else if secs < 86400 { format!("{} h", secs / 3600) } else { format!("{} d", secs / 86400) };
+    Some(match state {
+        "sleep" => format!("Asleep · {age}"),
+        "off" => "Shut down".into(),
+        "on" | "quiet" => "On, Solinear not answering".into(),
+        "gone" => "Unplugged or off the network".into(),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waker_state_wording() {
+        let m = super::waker_states("100.1.1.1 sleep 7300 arp=0
+100.1.1.2 gone 5
+bad line
+100.1.1.3 off x");
+        assert_eq!(m.len(), 2);
+        let (st, secs) = &m["100.1.1.1"];
+        assert_eq!(super::waker_line(st, *secs).as_deref(), Some("Asleep · 2 h"));
+        assert_eq!(super::waker_line("sleep", 10).as_deref(), Some("Asleep · 1 min"));
+        assert_eq!(super::waker_line("off", 0).as_deref(), Some("Shut down"));
+        assert_eq!(super::waker_line("quiet", 0).as_deref(), Some("On, Solinear not answering"));
+        assert_eq!(super::waker_line("gone", 0).as_deref(), Some("Unplugged or off the network"));
+        assert_eq!(super::waker_line("?", 0), None);
+    }
+
     #[test]
     fn peek_notice_once_per_30_seconds() {
         let (mut last, t0) = (None, Instant::now());
