@@ -221,7 +221,7 @@ const hostMenu = (host) => {
     ...(host.update === 1 && behind(host) ? [["update", "Update"]] : [])];
   const pop = h("div.menu", { hidden: true }, items.map(([act, label]) =>
     Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })),
-    Object.assign(h("button", { role: "menuitem" }, "Copy diagnostics"), { onclick: () => { pop.hidden = true; copyDiag(); } }));  // this app's report, not the device's
+    host.this_device && Object.assign(h("button", { role: "menuitem" }, "Copy diagnostics"), { onclick: () => { pop.hidden = true; copyDiag(); } }));  // this app's report, so only on this PC's own row
   const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down, copy diagnostics" }, "⋮");
   b.onclick = (e) => { e.stopPropagation(); const open = pop.hidden; closeMenus(); pop.hidden = !open; };
   return h("div.kebab-wrap", {}, b, pop);
