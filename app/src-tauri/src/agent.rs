@@ -58,7 +58,7 @@ pub trait Hooks: Send + Sync {
     /// An AI request is waiting for an answer ("Ask my phone first"): tell the person at this PC.
     fn asked(&self, _summary: &str) {}
 
-    /// Clipboard and files between the owner's devices: `op` is "clip/get", "clip/set" or "file/put".
+    /// Clipboard, files and links between the owner's devices: `op` is "clip/get", "clip/set", "file/put" or "open".
     fn share(&self, _op: &str, _body: &Value) -> (u16, Value) {
         err(404, "not found")
     }
@@ -84,7 +84,8 @@ pub trait Hooks: Send + Sync {
 /// Requests are small, but an `act` batch with typed text can pass 4 KB.
 pub const MAX_BODY: usize = 16 << 10;
 pub const AGENT_OPS: [&str; 5] = ["start", "events", "reply", "permission", "cancel"];
-const SHARE: [&str; 3] = ["clip/get", "clip/set", "file/put"];
+// "open" is a link from the phone: guests::allowed refuses it, so only the owner's devices
+const SHARE: [&str; 4] = ["clip/get", "clip/set", "file/put", "open"];
 
 /// How much of a request's body is read: file chunks and clipboard text are bigger (still read before the
 /// caller is checked, so only on those paths).
@@ -727,7 +728,8 @@ mod tests {
     }
 
     /// Every path an owner can use, as (path, body).
-    const EVERYTHING: [(&str, &str); 14] = [
+    const EVERYTHING: [(&str, &str); 15] = [
+        ("/open", r#"{"url":"https://example.com"}"#),
         ("/action", r#"{"action":"lock"}"#), ("/action", r#"{"action":"shutdown"}"#), ("/action", r#"{"action":"update"}"#),
         ("/keys", r#"{"client_os":"mac"}"#), ("/screen", r#"{"id":"\\\\.\\DISPLAY2"}"#), ("/input", r#"{"events":[]}"#),
         ("/ai/screenshot", "{}"), ("/ai/act", r#"{"actions":[]}"#), ("/ai/run", r#"{"command":"x"}"#), ("/ai/job/start", r#"{"command":"x"}"#),

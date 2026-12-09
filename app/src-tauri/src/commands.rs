@@ -92,6 +92,24 @@ fn open_url(url: &str) {
     };
 }
 
+/// A link the phone may have this PC open: a plain web address, nothing the shell could read another way.
+fn web_link(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+}
+
+/// Open `url` in the default browser, as the signed-in user: we may be elevated, and the running Explorer isn't.
+// shortcut: relies on Explorer handing the URL to the browser; use the shell's COM ShellExecute if that fails
+fn open_as_user(url: &str) -> bool {
+    let mut c = Command::new(if MAC { "open" } else { "explorer.exe" });
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut c, format!("\"{url}\"")); // quoted, or "?a=b,c" opens a folder
+    #[cfg(not(windows))]
+    c.arg(url);
+    c.spawn().is_ok()
+}
+
 fn size_text((w, h): (u32, u32)) -> String {
     format!("{w}x{h}")
 }
@@ -241,6 +259,10 @@ impl Hooks for HostHooks {
             "clip/set" => match body["text"].as_str() {
                 Some(t) if t.len() <= clipboard::MAX => (200, json!({"ok": clipboard::set(t)})),
                 _ => (400, json!({"error": "bad text"})),
+            },
+            "open" => match body["url"].as_str().filter(|u| web_link(u)) {
+                Some(u) => (200, json!({"opened": self.app.cfg_bool("open_links", false) && open_as_user(u)})),
+                None => (400, json!({"error": "bad link"})),
             },
             _ => {
                 let inbox = files::inbox(&self.app.cfg.lock().unwrap());
@@ -931,8 +953,16 @@ impl App {
                   "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false), "agent_mode": b("agent_mode", false),
                   "agents": crate::acp::detect().iter().map(|a| a.label).collect::<Vec<_>>(),
                   "privacy_blackout": b("privacy_blackout", false), "privacy_lock": b("privacy_lock", false),
-                  "notify_connect": b("notify_connect", true),
+                  "notify_connect": b("notify_connect", true), "open_links": b("open_links", false),
                   "inbox": files::inbox(&c).to_string_lossy()}))
+    }
+
+    /// "Open links sent from my phone" (off unless turned on).
+    pub fn set_open_links(self: &Arc<Self>, enabled: bool) -> R {
+        self.save_cfg(|c| {
+            c.insert("open_links".into(), enabled.into());
+        });
+        self.settings()
     }
 
     /// Pick the folder files from other devices are saved to.
@@ -1574,6 +1604,7 @@ commands! {
     approve_decide(id: String, allow: bool);
     set_agent_mode(enabled: bool);
     choose_inbox();
+    set_open_links(enabled: bool);
     allow(kind: String);
     open_link(url: String);
     guests();
@@ -1588,6 +1619,16 @@ commands! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_web_links_are_opened() {
+        assert!(super::web_link("https://example.com/a?b=1&c=2,3#d"));
+        assert!(super::web_link("http://192.168.1.1/"));
+        for bad in ["", "file:///C:/x.exe", r"C:\Windows\notepad.exe", "ms-settings:", "javascript:alert(1)", "https://a b", "https://a\" --x", "https://a\n"] {
+            assert!(!super::web_link(bad), "{bad:?}");
+        }
+        assert!(!super::web_link(&format!("https://{}", "a".repeat(2048))));
+    }
 
     #[test]
     fn agent_mode_self_calls_go_through_phone_approvals() {

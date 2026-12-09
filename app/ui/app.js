@@ -400,7 +400,11 @@ function paintSettings() {
   $("ai_shell").disabled = !settings.ai_control;
   $("agentsFound").textContent = (settings.agents || []).length ? "Found here: " + settings.agents.join(", ") : "No agent found yet. Install Claude Code, Codex or Gemini CLI and sign in to it.";
   $("inbox").value = settings.inbox || "";
+  $("open_links").setAttribute("aria-checked", String(!!settings.open_links));
 }
+$("open_links").onclick = async () => {
+  try { settings = await invoke("set_open_links", { enabled: !settings.open_links }); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
+};
 $("allowScreen").onclick = () => invoke("allow", { kind: "screen" });
 $("allowInput").onclick = () => invoke("allow", { kind: "input" });
 $("inboxBtn").onclick = async () => {
