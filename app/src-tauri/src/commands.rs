@@ -55,6 +55,8 @@ pub struct App {
     overlay: Mutex<Option<Child>>,
     ctl: OnceLock<(u16, String)>,
     next_id: AtomicU64,
+    /// bumped by Disconnect: a play() that started before it opens nothing
+    cancels: AtomicU64,
     pub handle: OnceLock<tauri::AppHandle>,
     /// The tray menu's switches (tray.rs), kept in step with the window.
     pub tray: OnceLock<crate::tray::Switches>,
@@ -292,6 +294,7 @@ impl App {
             overlay: Mutex::new(None),
             ctl: OnceLock::new(),
             next_id: AtomicU64::new(1),
+            cancels: AtomicU64::new(0),
             handle: OnceLock::new(),
             tray: OnceLock::new(),
             receiver: files::Receiver::default(),
@@ -1119,6 +1122,10 @@ impl App {
         Ok(json!({"ok": false, "error": msg}))
     }
 
+    fn cancelled() -> R {
+        Ok(json!({"ok": false, "cancelled": true, "error": "Cancelled."}))
+    }
+
     /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text}).
     fn stage(&self, ip: &str, text: &str) {
         crate::diag::note_stage(text);
@@ -1146,6 +1153,8 @@ impl App {
 
     fn play_inner(self: &Arc<Self>, ip: String, name: &str, screen: Option<String>) -> R {
         let net = &*self.net;
+        let cancels = self.cancels.load(Ordering::SeqCst);
+        let cancelled = || self.cancels.load(Ordering::SeqCst) != cancels;
         let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
         self.stage(&ip, "Checking the PC is hosting");
         // 15 s: a cold relayed path can take several seconds to its first answer
@@ -1164,6 +1173,9 @@ impl App {
                 Err(e) => { crate::diag::note_detail(&e); return Self::fail("Couldn't reach that PC. Check that it's on and signed in to Tailscale, then try again."); }
             }
         }
+        if cancelled() {
+            return Self::cancelled();
+        }
         self.stage(&ip, "Reaching the PC");
         let addr = match net.connect(&ip) {
             Ok(a) => a,
@@ -1173,6 +1185,9 @@ impl App {
         if !moonlight::wait_for_server(&addr, Duration::from_secs(20)) {
             return Self::fail("That PC's streaming server isn't answering. Is Solinear open on it?");
         }
+        if cancelled() {
+            return Self::cancelled();
+        }
         self.stage(&ip, "Checking this device is paired");
         if !moonlight::is_paired(&addr) {
             self.stage(&ip, "Pairing with the PC");
@@ -1181,6 +1196,9 @@ impl App {
                 Ok(false) => return Self::fail("Couldn't pair with that PC. Is Solinear open on it?"),
                 Err(e) => return Self::fail(&e),
             }
+        }
+        if cancelled() {
+            return Self::cancelled();
         }
         let cfg = self.cfg.lock().unwrap().clone();
         self.stage(&ip, "Setting up the keyboard");
@@ -1213,6 +1231,9 @@ impl App {
         }
         let direct = self.net.ping(&ip).map(|p| p.0).unwrap_or(false);
         let mut slot = self.session.lock().unwrap();
+        if cancelled() {
+            return Self::cancelled(); // checked under the lock: Disconnect can't slip in between here and the stream
+        }
         if let Some(mut old) = slot.take() {
             let _ = old.child.kill();
         }
@@ -1424,6 +1445,7 @@ impl App {
     }
 
     pub fn toolbar_end(self: &Arc<Self>) -> R {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
         if let Some(mut s) = self.session.lock().unwrap().take() {
             let _ = s.child.kill();
             self.net.disconnect();

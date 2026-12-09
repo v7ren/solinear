@@ -18,11 +18,16 @@ function h(tag, attrs, ...kids) {
 const icon = (id) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.innerHTML = `<use href="#${id}"/>`; s.setAttribute("aria-hidden", "true"); return s; };
 const pad2 = (n) => String(n).padStart(2, "0");
 
-function toast(msg) {
-  const t = h("div.toast", {}, h("span.led.on"), String(msg));
+// confirmations hide by themselves; errors stay until dismissed
+function toast(msg, error) {
+  msg = String(msg);
+  if (error && [...$("toasts").children].some((x) => x.dataset.msg === msg)) return;  // a 15 s poll mustn't stack them
+  const t = h("div.toast", { "data-msg": msg, role: error ? "alert" : null }, h("span.led." + (error ? "red" : "on")), h("span.grow", {}, msg),
+    error && h("button", { "aria-label": "Dismiss", onclick: () => t.remove() }, "✕"));
   $("toasts").append(t);
-  setTimeout(() => t.remove(), 4500);
+  if (!error) setTimeout(() => t.remove(), 4500);
 }
+const fail = (msg) => toast(msg, true);
 function banner(msg) { $("bannerText").textContent = msg; $("banner").hidden = !msg; }
 $("bannerX").onclick = () => banner("");
 
@@ -43,7 +48,7 @@ for (const b of document.querySelectorAll(".nav")) b.onclick = () => go(b.datase
 
 // ---------- state ----------
 async function refresh() {
-  try { S = await invoke("state"); } catch (e) { toast("Couldn't read state: " + e); return; }
+  try { S = await invoke("state"); } catch (e) { fail("Couldn't read state: " + e); return; }
   if (S.error) banner(S.error);
   const needs = S.missing && S.missing.length;
   const signedIn = S.signed_in && !needs;
@@ -51,8 +56,8 @@ async function refresh() {
   $("welcome").hidden = signedIn;
   $("app").hidden = !signedIn;
   if (!signedIn) {
-    $("welcomeText").textContent = needs ? `Install ${S.missing.join(" and ")} first, then reopen Solinear.`
-      : "Sign in once, then use the same account on every device.";
+    $("welcomeText").textContent = needs ? `Install ${S.missing.join(" and ")} first. Solinear notices it by itself.`
+      : "Solinear connects your devices through a free Tailscale account. No Solinear account, no servers of ours. Use the same account on every device.";
     $("signinBtn").hidden = !!needs;
     $("signinBtn").disabled = signing;
     $("signinHint").hidden = !signing;
@@ -74,13 +79,13 @@ function renderThisPc() {
   $("hostTitle").textContent = `Let my other devices stream this ${kind}`;
   $("deviceName").textContent = S.device_name || "";
   const sw = $("hostSwitch");
-  sw.setAttribute("aria-checked", String(!!S.is_host));
+  sw.setAttribute("aria-checked", String(hostBusy ?? !!S.is_host));
   const on = !!S.is_host;
   const perms = S.perms || {};
   // a Mac can only start hosting once both permissions are on (turning it off always works)
   const needPerms = S.mac && S.can_host && !on && (perms.screen === false || perms.input === false);
-  sw.disabled = !S.can_host || needPerms;
-  $("hostStatus").textContent = !S.can_host ? "Not available" : on ? "Ready" : "Off";
+  sw.disabled = !S.can_host || needPerms || hostBusy != null;
+  $("hostStatus").textContent = !S.can_host ? "Not available" : hostStatus();
   $("hostLed").className = "led" + (on ? " red pulse" : "");
   $("navLed").className = "led" + (on ? " red pulse" : "");
   const note = $("hostNote");
@@ -89,7 +94,7 @@ function renderThisPc() {
     ? "To stream this Mac, install Sunshine (brew tap LizardByte/homebrew && brew install sunshine) and reopen Solinear."
     : "Streaming from this PC isn't available yet.";
   else if (needPerms) note.textContent = "Allow Screen Recording and Accessibility below to turn this on.";
-  else if (on && !S.mac) note.textContent = "Solinear runs as admin while hosting, so your input reaches games that run as admin.";
+  else if (on && !S.mac) note.textContent = "Solinear runs as admin while this is on, so your input reaches games that run as admin.";
   else if (!on && !S.mac) note.textContent = "Turning this on asks Windows for admin: games that run as admin only take input from an admin app.";
   else note.hidden = true;
   $("macPerms").hidden = !(S.mac && S.can_host);
@@ -99,7 +104,7 @@ function renderThisPc() {
   }
   // hosting with a permission missing: say so once per run (the stream would be black, or clicks/keys ignored)
   const missing = S.mac && on && (perms.screen === false ? "Screen Recording" : perms.input === false ? "Accessibility" : null);
-  if (missing && !window.__permWarned) { window.__permWarned = true; toast(`macOS has ${missing} off for Solinear: open This Mac and click Allow…`); }
+  if (missing && !window.__permWarned) { window.__permWarned = true; fail(`macOS has ${missing} off for Solinear: open This Mac and click Allow…`); }
   $("loginSwitch").setAttribute("aria-checked", String(!!S.start_at_login));
 }
 
@@ -112,13 +117,17 @@ $("loginSwitch").onclick = async (e) => {
   refresh();
 };
 
-$("hostSwitch").onclick = async (e) => {
-  const sw = e.currentTarget, want = sw.getAttribute("aria-checked") !== "true";
-  sw.disabled = true; sw.setAttribute("aria-checked", String(want));
+let hostBusy = null;  // what set_hosting is switching to, while it runs (a refresh mid-way must not undo the switch)
+const hostStatus = () => hostBusy != null ? (hostBusy ? "Setting up…" : "Turning off…") : S.is_host ? "Ready" : "Off";
+async function setHosting(want) {
+  if (hostBusy != null) return;
+  hostBusy = want; renderThisPc(); loadHosts();
   try { S = await invoke("set_hosting", { enabled: want }); }
-  catch (err) { banner(String(err).startsWith("Allow ") ? String(err) : "Couldn't change hosting. Try again; if it keeps failing, restart Solinear."); }
+  catch (err) { banner(String(err).startsWith("Allow ") ? String(err) : "Couldn't turn this on or off. Try again; if it keeps failing, restart Solinear."); }
+  hostBusy = null;
   refresh();
-};
+}
+$("hostSwitch").onclick = () => setHosting(!S.is_host);
 
 // ---------- sign in / switch ----------
 // the system opens the link in the default browser's last profile, which may be the wrong one
@@ -136,11 +145,11 @@ function waitForSignIn() {
 $("signinBtn").onclick = async () => {
   $("signinBtn").disabled = true;
   try { showLink(await invoke("sign_in")); waitForSignIn(); }
-  catch (e) { toast("Sign-in failed: " + e); $("signinBtn").disabled = false; }
+  catch (e) { fail("Sign-in failed: " + e); $("signinBtn").disabled = false; }
 };
 $("switchBtn").onclick = async () => {
   try { showLink(await invoke("switch_account")); hostSig = ""; waitForSignIn(); }
-  catch (e) { toast("Couldn't switch account: " + e); }
+  catch (e) { fail("Couldn't switch account: " + e); }
 };
 
 // ---------- devices ----------
@@ -152,22 +161,46 @@ async function loadHosts(force) {
     if (!up) r.down = true;
     else if (r.down || Date.now() - r.at > 300000) restarts.delete(ip);  // answers again (or gave up waiting)
   }
-  const sig = JSON.stringify([list, live, [...restarts.keys()], latestBuild()]);
+  // first run: nothing else to connect to yet, and the card hasn't been closed
+  const intro = !list.some((x) => !x.this_device) && !localStorage.getItem("introDone");
+  const sig = JSON.stringify([list, live, [...restarts.keys()], latestBuild(), intro, intro && [S?.is_host, S?.can_host, S?.perms, hostBusy]]);
   if (sig === hostSig && !force) return;   // don't rebuild (and steal focus) when nothing changed
   hostSig = sig;
   $("navCount").textContent = pad2(list.length);
   const box = $("hosts");
   box.replaceChildren();
-  if (!list.length) {
-    box.append(h("div.card.empty", {}, h("div.os", {}, icon("i-off")),
-      h("div.dot", {}, "NO DEVICES FOUND"),
-      h("p", {}, "Install Solinear on your other PC, sign in with the same account and turn on hosting under This PC.")));
-    return;
-  }
+  if (intro) box.append(introCard());
+  else if (!list.length) box.append(h("div.card.empty", {}, h("div.os", {}, icon("i-off")),
+    h("div.dot", {}, "NO DEVICES FOUND"),
+    h("p", {}, "Computers signed in to your account show up here once they allow streaming."),
+    h("button.btn", { onclick: () => { localStorage.removeItem("introDone"); loadHosts(true); } }, "SHOW SETUP STEPS")));
   for (const host of list.filter(x => !x.shared)) box.append(hostCard(host));
   const shared = list.filter(x => x.shared);
   if (shared.length) box.append(h("h2.shared-h.mono", {}, "SHARED WITH YOU"));
   for (const host of shared) box.append(hostCard(host));
+}
+const ANDROID_APK = "https://github.com/v7ren/potato-remote-desktop-wrapper/releases/tag/android-build";
+function introCard() {
+  const kind = S?.mac ? "Mac" : "PC";
+  // can't be switched on from here (a Mac missing permissions or Sunshine): the page that explains why
+  const blocked = !S?.can_host || (S.mac && !S.is_host && (S.perms?.screen === false || S.perms?.input === false));
+  const url = h("input.mono", { readonly: true, value: ANDROID_APK, "aria-label": "Android app download link" });
+  const copy = h("button.btn-line.mono", {}, "Copy link");
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(ANDROID_APK); copy.textContent = "Copied"; } catch { url.select(); } };
+  return h("div.card.intro", {},
+    h("div", {}, h("h2", {}, `Reach this ${kind} from elsewhere`),
+      h("p.muted.small", {}, "Only devices signed in to your account can connect."),
+      blocked ? h("button.btn-line", { onclick: () => go("thispc") }, `Open This ${kind}`)
+        : h("div.row", {}, h("span.mono.small", { "aria-live": "polite" }, hostStatus()),
+            h("button.switch.lg", { role: "switch", "aria-checked": String(hostBusy ?? !!S.is_host), "aria-label": `Let my other devices stream this ${kind}`, disabled: hostBusy != null, onclick: () => setHosting(!S.is_host) }))),
+    h("div", {}, h("h2", {}, "Reach another computer from here"),
+      h("ol.small.muted", {},
+        h("li", {}, "Install Solinear on that computer."),
+        h("li", {}, "Sign in there with the same Tailscale account."),
+        h("li", {}, "On its This PC page, let your other devices stream it. It then shows up here.")),
+      h("p.muted.small", {}, "To connect from an Android phone, get the app:"),
+      h("div.linkrow", {}, url, copy)),
+    h("button.link.small", { onclick: () => { localStorage.setItem("introDone", "1"); loadHosts(true); } }, "Close"));
 }
 $("scanBtn").onclick = async (e) => {
   const b = e.currentTarget; b.disabled = true;
@@ -180,7 +213,7 @@ const restarts = new Map();
 const behind = (host) => latestBuild() > 0 && !host.this_device && (host.build || 0) < latestBuild();  // runs an older Solinear
 const hostMenu = (host) => {
   const items = [["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : []),
-    ...(host.update === 1 && behind(host) ? [["update", "Update this PC"]] : [])];
+    ...(host.update === 1 && behind(host) ? [["update", "Update"]] : [])];
   const pop = h("div.menu", { hidden: true }, items.map(([act, label]) =>
     Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })));
   const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down" }, "⋮");
@@ -231,7 +264,7 @@ function confirmAct(host, act, label) {
       if (act === "restart" || act === "update") restarts.set(host.ip, { down: false, at: Date.now() });
       toast(act === "restart" ? `Restarting ${host.name}…` : act === "update" ? `Updating ${host.name}…` : `${label} sent to ${host.name}.`);
       loadHosts(true);
-    } catch (e) { toast(`Couldn't ${label.toLowerCase()} ${host.name}: ${e}`); }
+    } catch (e) { fail(`Couldn't ${label.toLowerCase()} ${host.name}: ${e}`); }
   };
   back.onclick = (e) => e.target === back && close();
   openDlg(back);
@@ -260,7 +293,7 @@ function hostCard(host) {
   const stage = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
   // send files: buttons, or drop files/folders on the card (see the drag-drop listener below)
   const xfer = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
-  const send = (folder) => invoke("pick_and_send", { ip: host.ip, name: host.name, folder }).catch((e) => toast("Couldn't send: " + e));
+  const send = (folder) => invoke("pick_and_send", { ip: host.ip, name: host.name, folder }).catch((e) => fail("Couldn't send: " + e));
   const sendRow = host.online && host.share
     ? h("div.files", {},
         h("span.mono.tiny", {}, "FILES"),
@@ -277,9 +310,11 @@ function hostCard(host) {
   const menu = host.online && !restarting && !host.shared ? hostMenu(host) : null;  // a PC shared with you has no power menu
   const wake = !host.online && host.wakeable;  // asleep, and a Solinear Waker is home to wake it
   const paint = () => {
-    btn.disabled = !streaming && ((!host.online && !wake) || !!ui.busy || restarting);
-    btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), wake ? "WAKING" : "CONNECTING"]
-      : wake ? [icon("i-play"), "WAKE"] : [icon("i-play"), "PLAY"]));
+    // no CANCEL mid-pair (a retry would pair on top of it), nor while another stream is up (cancel disconnects)
+    const stuck = ui.busy === "play" && (!!live || ui.stage === "Pairing with the PC");
+    btn.disabled = !streaming && (ui.busy ? stuck : (!host.online && !wake) || restarting);
+    btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), stuck ? "CONNECTING" : "CANCEL"]
+      : wake ? [icon("i-play"), "WAKE"] : [icon("i-play"), "CONNECT"]));
     const step = streaming ? live.stage : ui.busy ? ui.stage : null;  // what the connection is doing right now
     stage.hidden = !step; stage.lastChild.textContent = step ? step + "…" : "";
     err.hidden = !ui.error; err.children[1].textContent = ui.error || "";
@@ -287,22 +322,32 @@ function hostCard(host) {
   btn.onclick = async () => {
     if (streaming) {
       btn.disabled = true;
-      try { await invoke("disconnect"); } catch (e) { toast("Couldn't disconnect: " + e); }
+      try { await invoke("disconnect"); } catch (e) { fail("Couldn't disconnect: " + e); }
       return loadHosts(true);
     }
-    ui.busy = true; ui.error = null; ui.stage = null; paint();
-    if (wake) {
-      ui.stage = "Waking it up (can take a minute)";
-      paint();
-      try { await invoke("wake", { ip: host.ip }); } catch (e) { ui.error = String(e); }
-      ui.busy = false; ui.stage = null;
-      return ui.error ? paint() : loadHosts(true);
+    // busy state lives on ui and repaints go through ui.repaint: the card may be rebuilt while we wait
+    if (ui.busy) {  // CANCEL
+      const playing = ui.busy === "play";
+      ui.run++; ui.busy = ui.stage = null; ui.repaint();
+      if (playing) invoke("disconnect").catch((e) => fail("Couldn't cancel: " + e));  // a wake just stops being waited for
+      return;
     }
-    try {
-      const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
-      if (!r.ok) ui.error = r.error || "Couldn't start the stream.";
-    } catch (e) { ui.error = "Couldn't start the stream. Try again; if it repeats, restart Solinear on both PCs."; }
-    ui.busy = false; paint();
+    const run = (ui.run = (ui.run || 0) + 1);
+    ui.busy = wake ? "wake" : "play"; ui.error = null;
+    ui.stage = wake ? "Waking it up (can take a minute)" : null;
+    ui.repaint();
+    let error = null;
+    if (wake) {
+      try { await invoke("wake", { ip: host.ip }); } catch (e) { error = String(e); }
+    } else {
+      try {
+        const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
+        if (!r.ok && !r.cancelled) error = r.error || "Couldn't start the stream.";
+      } catch (e) { error = "Couldn't start the stream. Try again; if it repeats, restart Solinear on both PCs."; }
+    }
+    if (ui.run !== run) return;  // cancelled meanwhile
+    ui.busy = ui.stage = null; ui.error = error; ui.repaint();
+    if (wake && !error) loadHosts(true);
   };
   paint();
   return h("div.card.host" + (host.online ? "" : ".off"), { "data-ip": host.share && host.online ? host.ip : null, "data-name": host.name },
@@ -335,7 +380,7 @@ try {
     if (p.type === "drop") {
       const card = at(p.position);
       if (!card) return toast("Drop files on a device to send them there.");
-      invoke("send_files", { ip: card.dataset.ip, name: card.dataset.name, paths: p.paths }).catch((err) => toast("Couldn't send: " + err));
+      invoke("send_files", { ip: card.dataset.ip, name: card.dataset.name, paths: p.paths }).catch((err) => fail("Couldn't send: " + err));
     }
   });
 } catch (e) { /* the browser mock: no drops */ }
@@ -344,7 +389,7 @@ listen("transfer", (e) => hostUi.get(e.payload.ip)?.transfer?.(e.payload.done, e
 // ---------- settings ----------
 let settings = {};
 const save = async () => {
-  try { settings = await invoke("save_settings", settings); } catch (e) { toast("Couldn't save settings: " + e); }
+  try { settings = await invoke("save_settings", settings); } catch (e) { fail("Couldn't save settings: " + e); }
 };
 function paintSettings() {
   for (const seg of document.querySelectorAll("#page-settings .seg"))
@@ -357,7 +402,7 @@ function paintSettings() {
 $("allowScreen").onclick = () => invoke("allow", { kind: "screen" });
 $("allowInput").onclick = () => invoke("allow", { kind: "input" });
 $("inboxBtn").onclick = async () => {
-  try { settings = await invoke("choose_inbox"); paintSettings(); } catch (e) { toast("Couldn't change the folder: " + e); }
+  try { settings = await invoke("choose_inbox"); paintSettings(); } catch (e) { fail("Couldn't change the folder: " + e); }
 };
 for (const seg of document.querySelectorAll("#page-settings .seg"))
   for (const b of seg.children) b.onclick = () => { settings[seg.dataset.key] = b.dataset.v; paintSettings(); save(); };
@@ -365,7 +410,7 @@ for (const id of ["reverse_scroll", "match_keys", "privacy_blackout", "privacy_l
 for (const id of ["ai_control", "ai_shell"]) $(id).onclick = async () => {
   const want = { control: !!settings.ai_control, shell: !!settings.ai_shell };
   want[id === "ai_control" ? "control" : "shell"] = !settings[id];
-  try { settings = await invoke("set_ai", want); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
+  try { settings = await invoke("set_ai", want); paintSettings(); } catch (e) { fail("Couldn't save: " + e); }
 };
 // ---------- "Ask my phone first": the switch, the phone, and the questions that wait (host's own window only) ----------
 let appr = { ask: false, approver: null, enrol: null, pending: [] };
@@ -375,11 +420,11 @@ function paintApprover() {
   if (appr.approver) $("approverName").textContent = `Approver: ${appr.approver.device} (key ${appr.approver.fingerprint})`;
 }
 $("approve_ask").onclick = async () => {
-  try { appr = await invoke("approve_set", { ask: !appr.ask }); paintApprover(); } catch (e) { toast("Couldn't save: " + e); }
+  try { appr = await invoke("approve_set", { ask: !appr.ask }); paintApprover(); } catch (e) { fail("Couldn't save: " + e); }
 };
 $("approverRemove").onclick = () => {
   confirmDlg(`Stop using ${appr.approver.device} to approve?`, "AI actions will then wait for you here.", "STOP USING",
-    () => invoke("approve_remove").then((a) => { appr = a; paintApprover(); }).catch((e) => toast("Couldn't remove: " + e)));
+    () => invoke("approve_remove").then((a) => { appr = a; paintApprover(); }).catch((e) => fail("Couldn't remove: " + e)));
 };
 let askDlg = null, askKey = "";
 async function pollApprovals() {
@@ -391,7 +436,7 @@ async function pollApprovals() {
   askKey = key;
   askDlg?.remove(); askDlg = null;
   if (!key) return;
-  const answer = (fn) => () => { fn().then((a) => { appr = a; paintApprover(); }).catch((x) => toast(String(x))); };
+  const answer = (fn) => () => { fn().then((a) => { appr = a; paintApprover(); }).catch((x) => fail(String(x))); };
   const buttons = e
     ? [["Don't allow", () => invoke("approve_enrol", { accept: false })], ["Use this phone", () => invoke("approve_enrol", { accept: true })]]
     : [["Deny", () => invoke("approve_decide", { id: p.id, allow: false })], ["Allow", () => invoke("approve_decide", { id: p.id, allow: true })]];
@@ -408,17 +453,17 @@ async function pollApprovals() {
 setInterval(pollApprovals, 2000);
 pollApprovals();
 $("agent_mode").onclick = async () => {
-  try { settings = await invoke("set_agent_mode", { enabled: !settings.agent_mode }); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
+  try { settings = await invoke("set_agent_mode", { enabled: !settings.agent_mode }); paintSettings(); } catch (e) { fail("Couldn't save: " + e); }
 };
 async function loadSettings() {
-  try { settings = await invoke("settings"); paintSettings(); } catch (e) { toast("Couldn't load settings: " + e); }
+  try { settings = await invoke("settings"); paintSettings(); } catch (e) { fail("Couldn't load settings: " + e); }
 }
 
 // ---------- advanced (Moonlight's own options; a missing key = Auto / default) ----------
 let adv = {};
 const ADV_SWITCH = { adv_hdr: false, adv_audio_host: false, adv_pacing: false, adv_vsync: true };  // shown when unset
 const advSave = async () => {
-  try { adv = await invoke("save_advanced", { adv }); } catch (e) { toast("Couldn't save: " + e); }
+  try { adv = await invoke("save_advanced", { adv }); } catch (e) { fail("Couldn't save: " + e); }
   paintAdv();
 };
 function paintAdv() {
@@ -442,16 +487,17 @@ $("bitrateAuto").onclick = () => { delete adv.adv_bitrate; advSave(); };
 $("advReset").onclick = () => { adv = {}; advSave(); };
 $("advancedBtn").onclick = () => go("advanced");
 async function copyDiag() {
-  try { await navigator.clipboard.writeText(await invoke("diagnostics")); toast("Diagnostics copied"); } catch (e) { toast("Couldn't copy diagnostics: " + e); }
+  try { await navigator.clipboard.writeText(await invoke("diagnostics")); toast("Diagnostics copied"); } catch (e) { fail("Couldn't copy diagnostics: " + e); }
 }
 $("copyDiag").onclick = copyDiag;
 $("advBack").onclick = () => go("settings");
 async function loadAdvanced() {
-  try { adv = await invoke("advanced"); paintAdv(); } catch (e) { toast("Couldn't load settings: " + e); }
+  try { adv = await invoke("advanced"); paintAdv(); } catch (e) { fail("Couldn't load settings: " + e); }
 }
 
 // ---------- boot ----------
-listen("toast", (e) => toast(e.payload));
+// shortcut: the backend sends bare strings, so failures are told apart by wording; send a kind with the event if one slips through
+listen("toast", (e) => toast(e.payload, /^(Couldn't|Stream error|Update failed|Start at login:)|tried to connect/.test(e.payload)));
 listen("state-changed", () => { hostSig = ""; refresh(); });
 listen("session-changed", () => loadHosts(true).then(paintStrip));
 listen("play-stage", (e) => {
@@ -484,7 +530,7 @@ async function loadGuests() {
 function askDialog(p) {
   const kind = S?.mac ? "Mac" : "PC";
   const close = () => { back.remove(); clearTimeout(timer); };
-  const answer = async (allow) => { close(); try { guestState = await invoke("guest_answer", { id: p.id, allow }); paintGuests(); } catch (e) { toast("Couldn't answer: " + e); } };
+  const answer = async (allow) => { close(); try { guestState = await invoke("guest_answer", { id: p.id, allow }); paintGuests(); } catch (e) { fail("Couldn't answer: " + e); } };
   const back = h("div.modal", { "data-ask": p.id }, h("div.dlg", { role: "alertdialog", "aria-label": `${p.login} wants to stream this ${kind}` },
     h("p", {}, h("b", {}, p.login), ` wants to stream this ${kind}`),
     h("p.muted.tiny", {}, `From ${p.device || "a device"}. No answer in a minute counts as Deny.`),
@@ -498,7 +544,7 @@ function removeGuest(x) {
     h("p", {}, `Remove ${x.login}?`),
     h("p.muted.tiny", {}, "Their stream ends now and they can't connect again until you add them back."),
     h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }),
-      Object.assign(h("button.btn", {}, "REMOVE"), { onclick: async () => { close(); try { guestState = await invoke("guest_remove", { login: x.login }); paintGuests(); } catch (e) { toast("Couldn't remove: " + e); } } }))));
+      Object.assign(h("button.btn", {}, "REMOVE"), { onclick: async () => { close(); try { guestState = await invoke("guest_remove", { login: x.login }); paintGuests(); } catch (e) { fail("Couldn't remove: " + e); } } }))));
   back.onclick = (e) => e.target === back && close();
   openDlg(back);
 }
@@ -535,7 +581,7 @@ $("guestAdd").onclick = () => {
   back.onclick = (e) => e.target === back && close();
   openDlg(back);
 };
-$("guestEnd").onclick = async () => { try { guestState = await invoke("guest_end"); paintGuests(); } catch (e) { toast("Couldn't end it: " + e); } };
+$("guestEnd").onclick = async () => { try { guestState = await invoke("guest_end"); paintGuests(); } catch (e) { fail("Couldn't disconnect them: " + e); } };
 $("tsShare").onclick = () => invoke("open_link", { url: "https://login.tailscale.com/admin/machines" }).catch(() => {});
 listen("guest-request", () => loadGuests());
 listen("guests-changed", () => loadGuests());
@@ -555,7 +601,7 @@ function paintStrip() {
   const waits = !dl && !err && live;  // never mid-stream: the button waits for the stream to end
   $("sTitle").textContent = err ? "Update failed" : installing ? `Installing build ${upd.build}` : dl ? `Downloading build ${upd.build}` : `Build ${upd.build} is ready`;
   $("sSub").textContent = err ? upd.err : installing ? "Solinear restarts by itself" : dl ? (p.total ? `${mb(p.done)} of ${mb(p.total)}` : "Starting…")
-    : waits ? "Waits until you stop streaming" : `You have build ${upd.current}`;
+    : waits ? "Waits until you disconnect" : `You have build ${upd.current}`;
   $("sNew").hidden = dl || err || !upd.notes;
   $("sBtn").hidden = installing; $("sBtn").textContent = err ? "Retry" : "Update"; $("sBtn").disabled = dl || waits;
   $("sBar").hidden = !dl; $("sFill").style.width = (installing || !p.total ? 100 : (p.done / p.total) * 100) + "%";
