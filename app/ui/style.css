@@ -219,3 +219,5 @@ kbd { font: inherit; padding: 1px 5px; border: 1px solid #333; color: var(--text
 input[type="range"] { flex: 1; min-width: 0; accent-color: var(--text); }
 .err, .nm b, #version, .dlg label.fld { user-select: text; -webkit-user-select: text; }
 .dlg label.fld { display: block; font-size: 11px; color: var(--dim); margin-bottom: 2px; }
+
+#guestAdd { white-space: nowrap; }
