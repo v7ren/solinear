@@ -1679,7 +1679,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn cancel_holds_even_when_it_lands_before_its_connect() {
         let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
         app.disconnect(Some(5)).unwrap();
@@ -1688,11 +1687,12 @@ mod tests {
         assert!(!app.cancelled_since(start, Some(6)));
         app.disconnect(None).unwrap(); // tray or toolbar: whatever is on its way
         assert!(app.cancelled_since(start, Some(6)));
-=======
+    }
+
+    #[test]
     fn standby_info_offers_nothing_that_needs_the_app() {
         let v = standby_info(json!({"name": "pc", "macs": ["a"], "ai_control": true, "input": 1, "agents": [1]}));
         assert_eq!(v, json!({"name": "pc", "macs": ["a"]}));
->>>>>>> lane/always
     }
 
     #[test]
