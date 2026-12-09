@@ -1,8 +1,8 @@
 From b6792621dd419034c2a56fbf2b258b70932a42c0 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 06:02:08 +0800
-Subject: [PATCH] Solinear: send the PC's name with a wake, for the waker's
- screen
+Subject: [PATCH 11/51] Solinear: send the PC's name with a wake, for the
+ waker's screen
 
 ---
  app/src/main/java/com/solinear/DevicesActivity.java | 2 +-

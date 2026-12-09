@@ -1,0 +1,333 @@
+From 15415bccfd8df490150e457ac0f3b81df9fa3b72 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:25:32 +0800
+Subject: [PATCH 44/51] android: Quick Settings tiles (Connect, Wake) and
+ pinned per-PC home-screen shortcuts
+
+---
+ app/src/main/AndroidManifest.xml              | 14 +++++
+ .../java/com/solinear/DevicesActivity.java    | 33 ++++++++++-
+ .../main/java/com/solinear/PcShortcuts.java   | 45 +++++++++++++++
+ .../main/java/com/solinear/PcTileService.java | 34 +++++++++++
+ .../java/com/solinear/TilePickActivity.java   | 56 +++++++++++++++++++
+ .../res/values-zh-rTW/sol_tiles_strings.xml   | 10 ++++
+ app/src/main/res/values/sol_tiles_strings.xml | 10 ++++
+ 7 files changed, 201 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/main/java/com/solinear/PcShortcuts.java
+ create mode 100644 app/src/main/java/com/solinear/PcTileService.java
+ create mode 100644 app/src/main/java/com/solinear/TilePickActivity.java
+ create mode 100644 app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+ create mode 100644 app/src/main/res/values/sol_tiles_strings.xml
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 65b8b5d6..9ba2c1f8 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -98,6 +98,10 @@
+             android:enableOnBackInvokedCallback="true"
+             android:label="Solinear"
+             android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection">
++            <intent-filter>
++                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+ 
+@@ -121,6 +125,16 @@
+         <service android:name="com.solinear.ApproveGuard" android:exported="false" android:foregroundServiceType="specialUse">
+             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Long-polls the owner's computers for AI actions waiting for approval; there is no push" />
+         </service>
++        <activity android:name="com.solinear.TilePickActivity" android:exported="false" android:excludeFromRecents="true"
++            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
++        <service android:name="com.solinear.PcTileService" android:exported="true" android:label="@string/sol_tile_label"
++            android:icon="@drawable/ic_computer" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
++            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
++        </service>
++        <service android:name="com.solinear.PcTileService$Wake" android:exported="true" android:label="@string/sol_wake"
++            android:icon="@drawable/ic_computer" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
++            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
++        </service>
+         <activity android:name="com.solinear.AgentActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+         <activity android:name="com.solinear.PadActivity" android:exported="false"
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index bc614b99..db31790b 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -106,6 +106,7 @@ public class DevicesActivity extends Activity {
+     private int spinFrame;
+     private static final String[] SPIN = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇"};
+     private volatile boolean visible, polling, working;
++    private String autoDo, autoIp; // from a home-screen shortcut or Quick Settings tile (PcShortcuts, PcTileService)
+ 
+     @Override
+     protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
+@@ -232,7 +233,7 @@ public class DevicesActivity extends Activity {
+                 String osTag = os.startsWith("win") ? "Windows" : os.startsWith("mac") || os.startsWith("darwin") ? "Mac" : os;
+                 if (!osTag.isEmpty()) row.addView(Sol.tag(c, osTag, false));
+                 if (d.asleep && sub == null) row.addView(Sol.tag(c, getString(R.string.sol_asleep), false));
+-                if (!d.asleep && !d.shared) { // a shared PC has no power or controller menu
++                if (!d.asleep) { // a shared PC's menu only has "Add to home screen"
+                     TextView more = Sol.text(c, "⋮", 20, Sol.MUTED, false);
+                     more.setContentDescription(getString(R.string.sol_more));
+                     more.setGravity(Gravity.CENTER);
+@@ -276,6 +277,8 @@ public class DevicesActivity extends Activity {
+         setContentView(frame);
+         // debug builds only: `adb shell am start -n <pkg>/com.solinear.DevicesActivity --es demo_stream <ip>` opens the
+         // stream screen (controls, menus) against a fake host, for checking the UI without a PC
++        autoDo = getIntent().getStringExtra("sol_do");
++        autoIp = getIntent().getStringExtra("sol_ip");
+         String demo = getIntent().getStringExtra("demo_stream");
+         if (com.limelight.BuildConfig.DEBUG && demo != null) {
+             startActivity(new Intent(this, Game.class).putExtra(Game.EXTRA_HOST, "127.0.0.1").putExtra(Game.EXTRA_PORT, 9)
+@@ -515,6 +518,7 @@ public class DevicesActivity extends Activity {
+                     : state.equals("NeedsLogin") ? getString(R.string.sol_sign_in_to_see) : getString(R.string.sol_starting));
+             adapter.clear();
+             adapter.addAll(shown);
++            runAuto(shown, state);
+             empty.setVisibility(state.equals("Running") && found.isEmpty() ? View.VISIBLE : View.GONE);
+         });
+     }
+@@ -630,12 +634,14 @@ public class DevicesActivity extends Activity {
+     }
+ 
+     private void menu(Device d) {
++        if (d.shared) { PcShortcuts.choose(this, d.ip, d.name, true, false); return; }
+         List<Integer> acts = new ArrayList<>();
+         acts.add(R.string.sol_use_controller);
+         if (d.agents != null && d.agents.length() > 0) acts.add(R.string.sol_do_for_me);
+         acts.add(R.string.sol_restart);
+         acts.add(R.string.sol_shut_down);
+         if (d.sleepOk) acts.add(R.string.sol_sleep);
++        acts.add(R.string.sol_add_home);
+         acts.add(R.string.sol_copy_diag);
+         String[] names = new String[acts.size()];
+         for (int i = 0; i < names.length; i++) names[i] = getString(acts.get(i));
+@@ -645,6 +651,7 @@ public class DevicesActivity extends Activity {
+                 startActivity(new Intent(this, PadActivity.class).putExtra("ip", d.ip).putExtra("name", d.name));
+                 return;
+             }
++            if (a == R.string.sol_add_home) { PcShortcuts.choose(this, d.ip, d.name, false, d.sleepOk); return; }
+             if (a == R.string.sol_copy_diag) { copyDiag(d); return; }
+             if (a == R.string.sol_do_for_me) {
+                 startActivityForResult(new Intent(this, AgentActivity.class).putExtra("ip", d.ip).putExtra("name", d.name)
+@@ -659,6 +666,30 @@ public class DevicesActivity extends Activity {
+         }).show();
+     }
+ 
++    /** Runs the one action a shortcut or tile asked for, once its PC is in the list; connect goes through the normal flow (pre-check included). */
++    private void runAuto(List<Device> shown, String state) {
++        if (autoDo == null || working || !state.equals("Running")) return;
++        Device d = null;
++        for (Device x : shown) if (!x.header && x.ip.equals(autoIp)) d = x;
++        String act = autoDo;
++        autoDo = null;
++        if (d == null) { toast(getString(R.string.sol_tile_gone)); return; }
++        final Device pc = d;
++        if (act.equals("wake") || act.equals("connect") && pc.asleep) {
++            if (!pc.asleep) toast(getString(R.string.sol_awake, pc.name));
++            else if (pc.wakeable) wake(pc);
++            else toast(getString(R.string.sol_asleep_toast, pc.name));
++        } else if (pc.asleep) toast(getString(R.string.sol_asleep_toast, pc.name));
++        else if (act.equals("connect")) connect(pc);
++        else if (pc.shared) return; // lock and sleep are owner-only
++        else if (act.equals("lock")) bg(() -> {
++            try { if (!net.call("POST", "/peer/" + pc.ip + "/agent/action", new JSONObject().put("action", "lock"), 10000).ok()) toast(getString(R.string.sol_action_failed)); }
++            catch (Exception e) { toast(getString(R.string.sol_action_failed)); }
++        });
++        else if (act.equals("sleep") && pc.sleepOk) new AlertDialog.Builder(this).setMessage(getString(R.string.sol_confirm_sleep, pc.name))
++                .setPositiveButton(R.string.sol_yes, (x, w) -> hostAction(pc, R.string.sol_sleep)).setNegativeButton(R.string.sol_cancel, null).show();
++    }
++
+     /** Same call as StreamControls.hostAction. */
+     private void hostAction(Device d, int label) {
+         String action = label == R.string.sol_restart ? "restart" : label == R.string.sol_shut_down ? "shutdown" : "sleep";
+diff --git a/app/src/main/java/com/solinear/PcShortcuts.java b/app/src/main/java/com/solinear/PcShortcuts.java
+new file mode 100644
+index 00000000..154e3646
+--- /dev/null
++++ b/app/src/main/java/com/solinear/PcShortcuts.java
+@@ -0,0 +1,45 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.Intent;
++import android.content.pm.ShortcutInfo;
++import android.content.pm.ShortcutManager;
++import android.graphics.drawable.Icon;
++import android.os.Build;
++import android.widget.Toast;
++
++import com.limelight.R;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** "Add to home screen" for one computer: pinned shortcuts that open DevicesActivity with sol_do / sol_ip (see runAuto there). */
++final class PcShortcuts {
++    private PcShortcuts() { }
++
++    /** Asks which shortcut to pin. A shared (guest) PC offers Connect only; Wake needs the MACs the app saved while the PC was up. */
++    static void choose(Activity a, String ip, String name, boolean shared, boolean sleepOk) {
++        if (Build.VERSION.SDK_INT < 26 || !a.getSystemService(ShortcutManager.class).isRequestPinShortcutSupported()) {
++            Toast.makeText(a, R.string.sol_pin_unsupported, Toast.LENGTH_LONG).show();
++            return;
++        }
++        List<String> acts = new ArrayList<>(), labels = new ArrayList<>();
++        acts.add("connect"); labels.add(a.getString(R.string.sol_tile_connect));
++        if (!shared) {
++            if (a.getSharedPreferences("solinear", Activity.MODE_PRIVATE).contains("wake_" + ip)) { acts.add("wake"); labels.add(a.getString(R.string.sol_wake)); }
++            acts.add("lock"); labels.add(a.getString(R.string.sol_sc_lock));
++            if (sleepOk) { acts.add("sleep"); labels.add(a.getString(R.string.sol_sleep)); }
++        }
++        new AlertDialog.Builder(a).setTitle(R.string.sol_add_home)
++                .setItems(labels.toArray(new String[0]), (d, i) -> pin(a, ip, name, acts.get(i), labels.get(i))).show();
++    }
++
++    private static void pin(Activity a, String ip, String name, String act, String label) {
++        if (Build.VERSION.SDK_INT < 26) return;
++        Intent in = new Intent(a, DevicesActivity.class).setAction(Intent.ACTION_VIEW).putExtra("sol_do", act).putExtra("sol_ip", ip);
++        ShortcutInfo si = new ShortcutInfo.Builder(a, "pc_" + act + "_" + ip).setShortLabel(label + " " + name).setLongLabel(label + " " + name)
++                .setIcon(Icon.createWithResource(a, a.getApplicationInfo().icon)).setIntent(in).build();
++        a.getSystemService(ShortcutManager.class).requestPinShortcut(si, null);
++    }
++}
+diff --git a/app/src/main/java/com/solinear/PcTileService.java b/app/src/main/java/com/solinear/PcTileService.java
+new file mode 100644
+index 00000000..60fd3dc2
+--- /dev/null
++++ b/app/src/main/java/com/solinear/PcTileService.java
+@@ -0,0 +1,34 @@
++package com.solinear;
++
++import android.app.PendingIntent;
++import android.content.Intent;
++import android.os.Build;
++import android.service.quicksettings.Tile;
++import android.service.quicksettings.TileService;
++
++/** Quick Settings tile "Solinear": Connect to the chosen computer. {@link Wake} is the second tile. The chosen PC is picked on first tap (TilePickActivity). */
++public class PcTileService extends TileService {
++    String action() { return "connect"; }
++
++    @Override public void onStartListening() {
++        Tile t = getQsTile();
++        if (t == null) return;
++        String n = getSharedPreferences("solinear", MODE_PRIVATE).getString("tile_name", null);
++        t.setState(Tile.STATE_INACTIVE);
++        if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(n);
++        t.updateTile();
++    }
++
++    @Override public void onClick() {
++        String ip = getSharedPreferences("solinear", MODE_PRIVATE).getString("tile_ip", null);
++        Intent in = ip == null ? new Intent(this, TilePickActivity.class)
++                : new Intent(this, DevicesActivity.class).setAction(Intent.ACTION_VIEW).putExtra("sol_ip", ip);
++        in.putExtra("sol_do", action()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 0, in, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
++        else startActivityAndCollapse(in);
++    }
++
++    public static class Wake extends PcTileService {
++        @Override String action() { return "wake"; }
++    }
++}
+diff --git a/app/src/main/java/com/solinear/TilePickActivity.java b/app/src/main/java/com/solinear/TilePickActivity.java
+new file mode 100644
+index 00000000..56c5a6c2
+--- /dev/null
++++ b/app/src/main/java/com/solinear/TilePickActivity.java
+@@ -0,0 +1,56 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.Intent;
++import android.os.Bundle;
++import android.widget.Toast;
++
++import com.limelight.R;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** First tap on a tile: pick the one computer both tiles act on, then do what the tile was tapped for. Owned PCs only. */
++public class TilePickActivity extends Activity {
++    @Override protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        new Thread(() -> {
++            List<String[]> pcs = new ArrayList<>(); // ip, name
++            try {
++                SolinearNet net = SolinearNet.get();
++                net.start(this);
++                JSONArray peers = net.call("GET", "/status", null, 5000).json.optJSONArray("peers");
++                for (int i = 0; peers != null && i < peers.length(); i++) {
++                    JSONObject p = peers.optJSONObject(i);
++                    if (p == null || p.optBoolean("shared") || p.optString("name").startsWith("solinear-waker")) continue;
++                    String ip = p.optString("ip");
++                    JSONObject saved = null;
++                    try { saved = new JSONObject(getSharedPreferences("solinear", MODE_PRIVATE).getString("wake_" + ip, "")); } catch (Exception ignored) { }
++                    SolinearNet.Result r = net.call("GET", "/peer/" + ip + "/agent/info", null, 3000);
++                    if (r.ok()) pcs.add(new String[]{ip, r.json.optString("name", p.optString("name", ip))});
++                    else if (saved != null) pcs.add(new String[]{ip, saved.optString("name", ip)}); // asleep right now
++                }
++            } catch (Exception ignored) { }
++            runOnUiThread(() -> show(pcs));
++        }).start();
++    }
++
++    private void show(List<String[]> pcs) {
++        if (pcs.isEmpty()) {
++            Toast.makeText(this, R.string.sol_tile_none, Toast.LENGTH_LONG).show();
++            finish();
++            return;
++        }
++        String[] names = new String[pcs.size()];
++        for (int i = 0; i < names.length; i++) names[i] = pcs.get(i)[1];
++        new AlertDialog.Builder(this).setTitle(R.string.sol_tile_pick).setItems(names, (d, i) -> {
++            getSharedPreferences("solinear", MODE_PRIVATE).edit().putString("tile_ip", pcs.get(i)[0]).putString("tile_name", pcs.get(i)[1]).apply();
++            startActivity(new Intent(this, DevicesActivity.class).setAction(Intent.ACTION_VIEW)
++                    .putExtra("sol_do", getIntent().getStringExtra("sol_do")).putExtra("sol_ip", pcs.get(i)[0]));
++        }).setOnDismissListener(d -> finish()).show();
++    }
++}
+diff --git a/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml b/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+new file mode 100644
+index 00000000..d7a9c8a3
+--- /dev/null
++++ b/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_tile_label">Solinear</string>
++    <string name="sol_tile_connect">連線</string>
++    <string name="sol_tile_pick">要用哪一台電腦？</string>
++    <string name="sol_tile_none">找不到電腦。請開啟 Solinear 並確認已登入。</string>
++    <string name="sol_tile_gone">目前清單中沒有那台電腦。</string>
++    <string name="sol_add_home">加到主畫面</string>
++    <string name="sol_pin_unsupported">你的桌面不支援釘選捷徑。</string>
++</resources>
+diff --git a/app/src/main/res/values/sol_tiles_strings.xml b/app/src/main/res/values/sol_tiles_strings.xml
+new file mode 100644
+index 00000000..a3f5eceb
+--- /dev/null
++++ b/app/src/main/res/values/sol_tiles_strings.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_tile_label">Solinear</string>
++    <string name="sol_tile_connect">Connect</string>
++    <string name="sol_tile_pick">Which computer?</string>
++    <string name="sol_tile_none">No computer found. Open Solinear and make sure it is signed in.</string>
++    <string name="sol_tile_gone">That computer is not on your list right now.</string>
++    <string name="sol_add_home">Add to home screen</string>
++    <string name="sol_pin_unsupported">Your launcher can\'t pin shortcuts.</string>
++</resources>
+-- 
+2.51.1.windows.1
+

@@ -1,9 +1,9 @@
 From 34ce6097bf9ae63b281d9814b9bf607b3cb3c512 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Mon, 30 Nov 2026 18:20:50 +0800
-Subject: [PATCH] Solinear: Mac keys on a Mac host (Control, Option, Command,
- Shift on the same codes; Mac shortcuts; Return and forward delete; Desktop =
- F11, Force quit for Ctrl+Alt+Del); debug demo_os extra
+Subject: [PATCH 08/51] Solinear: Mac keys on a Mac host (Control, Option,
+ Command, Shift on the same codes; Mac shortcuts; Return and forward delete;
+ Desktop = F11, Force quit for Ctrl+Alt+Del); debug demo_os extra
 
 ---
  .../java/com/solinear/DevicesActivity.java    |  2 +-

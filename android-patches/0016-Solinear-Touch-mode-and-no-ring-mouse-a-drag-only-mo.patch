@@ -1,9 +1,9 @@
 From 23e9ef6f23dd9b33c1ca0d98867a5d0f95829d0d Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 06:59:18 +0800
-Subject: [PATCH] Solinear: Touch mode (and no ring mouse): a drag only moves
- the pointer, a tap clicks there; two fingers scroll or pinch, two-finger tap
- right-clicks
+Subject: [PATCH 16/51] Solinear: Touch mode (and no ring mouse): a drag only
+ moves the pointer, a tap clicks there; two fingers scroll or pinch,
+ two-finger tap right-clicks
 
 ---
  .../java/com/solinear/stream/Viewport.java    | 29 +++++++++++++++----

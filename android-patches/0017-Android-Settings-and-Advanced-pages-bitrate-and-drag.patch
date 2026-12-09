@@ -1,0 +1,622 @@
+From 5047406a5f25dba1b134c0ce2d5932dd4ce772dc Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 03:21:07 +0800
+Subject: [PATCH 17/51] Android: Settings and Advanced pages, bitrate and drag
+ speed sliders, update strip, one shared OkHttpClient
+
+---
+ app/src/main/AndroidManifest.xml              |   3 +
+ .../java/com/solinear/AdvancedActivity.java   |  50 +++++++
+ .../java/com/solinear/DevicesActivity.java    | 121 +++++++++++++----
+ .../java/com/solinear/SettingsActivity.java   |  33 +++++
+ .../main/java/com/solinear/SettingsPage.java  | 122 ++++++++++++++++++
+ .../main/java/com/solinear/SolinearNet.java   |   6 +-
+ app/src/main/java/com/solinear/Updater.java   |   8 +-
+ .../main/java/com/solinear/ui/Sliders.java    |  51 ++++++++
+ app/src/main/java/com/solinear/ui/Sol.java    |  35 +++++
+ 9 files changed, 402 insertions(+), 27 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/AdvancedActivity.java
+ create mode 100644 app/src/main/java/com/solinear/SettingsActivity.java
+ create mode 100644 app/src/main/java/com/solinear/SettingsPage.java
+ create mode 100644 app/src/main/java/com/solinear/ui/Sliders.java
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index dd531e84..22fab65f 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -102,6 +102,9 @@
+             </intent-filter>
+         </activity>
+ 
++        <activity android:name="com.solinear.SettingsActivity" android:exported="false" />
++        <activity android:name="com.solinear.AdvancedActivity" android:exported="false" />
++
+         <activity
+             android:name=".PcView"
+             android:exported="true"
+diff --git a/app/src/main/java/com/solinear/AdvancedActivity.java b/app/src/main/java/com/solinear/AdvancedActivity.java
+new file mode 100644
+index 00000000..7ace0dc7
+--- /dev/null
++++ b/app/src/main/java/com/solinear/AdvancedActivity.java
+@@ -0,0 +1,50 @@
++package com.solinear;
++
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.preference.PreferenceManager;
++
++import com.limelight.PcView;
++import com.limelight.R;
++import com.limelight.preferences.PreferenceConfiguration;
++
++/** Moonlight's stream settings in Solinear's look. Writes the same default SharedPreferences keys and values Moonlight reads. */
++public class AdvancedActivity extends SettingsPage {
++    private SharedPreferences moon;
++
++    @Override String title() { return "Advanced"; }
++
++    @Override
++    void build() {
++        moon = PreferenceManager.getDefaultSharedPreferences(this);
++        kicker("01 // Video");
++        choice("Resolution", getResources().getStringArray(R.array.resolution_names), getResources().getStringArray(R.array.resolution_values),
++                moon.getString("list_resolution", "1280x720"), v -> { put("list_resolution", v); resetBitrate(); });
++        choice("Frame rate", getResources().getStringArray(R.array.fps_names), getResources().getStringArray(R.array.fps_values),
++                moon.getString("list_fps", "60"), v -> { put("list_fps", v); resetBitrate(); });
++        choice("Codec", getResources().getStringArray(R.array.video_format_names), getResources().getStringArray(R.array.video_format_values),
++                moon.getString("video_format", "auto"), v -> put("video_format", v));
++        toggle("HDR", moon.getBoolean("checkbox_enable_hdr", false), on -> moon.edit().putBoolean("checkbox_enable_hdr", on).apply());
++        kicker("02 // Audio & input");
++        choice("Audio", getResources().getStringArray(R.array.audio_config_names), getResources().getStringArray(R.array.audio_config_values),
++                moon.getString("list_audio_config", "2"), v -> put("list_audio_config", v));
++        toggle("Play audio on host", moon.getBoolean("checkbox_host_audio", false), on -> moon.edit().putBoolean("checkbox_host_audio", on).apply());
++        choice("Frame pacing", getResources().getStringArray(R.array.video_frame_pacing_names), getResources().getStringArray(R.array.video_frame_pacing_values),
++                moon.getString("frame_pacing", "latency"), v -> put("frame_pacing", v));
++        kicker("03 // Other");
++        row("Moonlight PCs", "›", () -> startActivity(new Intent(this, PcView.class)));
++        row("Reset to defaults", "", () -> {
++            PreferenceConfiguration.resetStreamingSettings(this);
++            moon.edit().remove("list_audio_config").remove("checkbox_host_audio").remove("frame_pacing").apply();
++            page.removeAllViews();
++            build();
++        });
++    }
++
++    private void put(String key, String v) { moon.edit().putString(key, v).apply(); }
++
++    /** Like Moonlight's own screen: a new resolution or frame rate goes back to its default bitrate. */
++    private void resetBitrate() {
++        moon.edit().putInt("seekbar_bitrate_kbps", PreferenceConfiguration.getDefaultBitrate(this)).apply();
++    }
++}
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index d58b848c..c884dd94 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -24,7 +24,6 @@ import android.widget.Toast;
+ 
+ import com.limelight.Game;
+ import com.limelight.R;
+-import com.limelight.PcView;
+ import com.limelight.binding.PlatformBinding;
+ import com.limelight.nvstream.http.ComputerDetails;
+ import com.limelight.nvstream.http.NvApp;
+@@ -66,7 +65,14 @@ public class DevicesActivity extends Activity {
+     private ArrayAdapter<Device> adapter;
+     private TextView header, empty, statusLine;
+     private Button signIn, signOut;
+-    Button updateButton; // hidden until the updater has a newer build
++    // update strip: hidden until the updater has a newer build
++    private LinearLayout strip;
++    private TextView stripTitle, stripSub;
++    private Button stripBtn;
++    private android.widget.ProgressBar stripProgress;
++    private int updBuild, dismissedBuild;
++    private String updUrl;
++    private boolean updInstalling, updBusy; // downloading or installing: no new check meanwhile (it deletes the apk)
+     private String busyText;
+     private int spinFrame;
+     private static final String[] SPIN = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇"};
+@@ -91,9 +97,6 @@ public class DevicesActivity extends Activity {
+         TextView word = Sol.text(this, "SOLINEAR", 20, Sol.TEXT, true);
+         word.setLetterSpacing(0.16f);
+         top.addView(word, new LinearLayout.LayoutParams(0, -2, 1f));
+-        updateButton = Sol.primaryButton(this, "Update");
+-        updateButton.setVisibility(View.GONE);
+-        top.addView(updateButton);
+         TextView refresh = Sol.text(this, "↻", 22, Sol.TEXT, false);
+         refresh.setGravity(Gravity.CENTER);
+         refresh.setContentDescription("Refresh");
+@@ -106,6 +109,12 @@ public class DevicesActivity extends Activity {
+         LinearLayout.LayoutParams rfl = new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 44));
+         rfl.leftMargin = Sol.dp(this, 8);
+         top.addView(refresh, rfl);
++        TextView gear = Sol.text(this, "⚙", 22, Sol.TEXT, false);
++        gear.setGravity(Gravity.CENTER);
++        gear.setContentDescription("Settings");
++        gear.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
++        gear.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
++        top.addView(gear, new LinearLayout.LayoutParams(rfl));
+         root.addView(top);
+         View rule = new View(this);
+         rule.setBackgroundColor(Sol.LINE);
+@@ -176,12 +185,10 @@ public class DevicesActivity extends Activity {
+         signOut = Sol.outlineButton(this, "Sign out");
+         signOut.setVisibility(View.GONE);
+         signOut.setOnClickListener(v -> bg(() -> net.call("POST", "/logout", new JSONObject(), 15000)));
+-        Button adv = Sol.outlineButton(this, "Moonlight PCs (advanced)");
+-        adv.setOnClickListener(v -> startActivity(new Intent(this, PcView.class)));
++        root.addView(buildStrip(), new LinearLayout.LayoutParams(-1, -2));
+         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+         blp.setMargins(0, Sol.dp(this, 8), 0, 0);
+         root.addView(signOut, blp);
+-        root.addView(adv, blp);
+         // edge-to-edge (targetSdk 35+): keep the content out from under the status and navigation bars
+         FrameLayout frame = new FrameLayout(this);
+         frame.setBackgroundColor(Sol.BG);
+@@ -210,23 +217,13 @@ public class DevicesActivity extends Activity {
+     protected void onResume() {
+         super.onResume();
+         visible = true;
+-        Updater.check(this, (build, url) -> {
+-            updateButton.setText("Update · build " + build);
+-            updateButton.setVisibility(View.VISIBLE);
+-            updateButton.setOnClickListener(v -> {
+-                updateButton.setEnabled(false);
+-                Updater.install(this, url, new Updater.ProgressCallback() {
+-                    @Override public void progress(long bytes, long total) {
+-                        updateButton.setText(total > 0 ? "Downloading " + (100 * bytes / total) + "%" : "Downloading...");
+-                    }
+-                    @Override public void error(String message) {
+-                        updateButton.setEnabled(true);
+-                        updateButton.setText("Update · build " + build);
+-                        toast(message);
+-                    }
+-                });
+-            });
++        if (!updBusy) Updater.check(this, (build, url) -> {
++            if (build == dismissedBuild) return;
++            updBuild = build;
++            updUrl = url;
++            stripAvailable();
+         });
++        if (updInstalling) stripAvailable(); // installer closed or cancelled
+         if (!polling) {
+             polling = true;
+             bg(this::poll);
+@@ -239,6 +236,82 @@ public class DevicesActivity extends Activity {
+         visible = false;
+     }
+ 
++    // ---- update strip ----
++
++    private View buildStrip() {
++        strip = new LinearLayout(this);
++        strip.setOrientation(LinearLayout.VERTICAL);
++        strip.setPadding(Sol.dp(this, 10), Sol.dp(this, 10), Sol.dp(this, 10), Sol.dp(this, 10));
++        strip.setVisibility(View.GONE);
++        LinearLayout l1 = new LinearLayout(this);
++        l1.setGravity(Gravity.CENTER_VERTICAL);
++        LinearLayout text = new LinearLayout(this);
++        text.setOrientation(LinearLayout.VERTICAL);
++        stripTitle = Sol.text(this, "", 12, Sol.TEXT, true);
++        stripSub = Sol.text(this, "", 10, Sol.MUTED, false);
++        text.addView(stripTitle);
++        text.addView(stripSub);
++        l1.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
++        stripBtn = Sol.primaryButton(this, "Update");
++        l1.addView(stripBtn);
++        TextView later = Sol.text(this, "✕", 14, Sol.MUTED, false);
++        later.setContentDescription("Later");
++        later.setPadding(Sol.dp(this, 12), Sol.dp(this, 8), Sol.dp(this, 4), Sol.dp(this, 8));
++        later.setOnClickListener(v -> { dismissedBuild = updBuild; strip.setVisibility(View.GONE); });
++        l1.addView(later);
++        strip.addView(l1);
++        stripProgress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
++        stripProgress.setMax(100);
++        stripProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(Sol.TEXT));
++        stripProgress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Sol.BORDER_HI));
++        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, Sol.dp(this, 4));
++        plp.topMargin = Sol.dp(this, 8);
++        strip.addView(stripProgress, plp);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++        lp.topMargin = Sol.dp(this, 8);
++        strip.setLayoutParams(lp);
++        return strip;
++    }
++
++    private void stripState(String title, String sub, String btn, boolean err, boolean showBar) {
++        strip.setBackground(Sol.box(this, Sol.SURFACE, err ? Sol.RED : Sol.LINE));
++        stripTitle.setText(title);
++        stripSub.setText(sub);
++        stripSub.setOnClickListener(null);
++        stripBtn.setText(btn.toUpperCase());
++        stripBtn.setVisibility(btn.isEmpty() ? View.GONE : View.VISIBLE);
++        stripProgress.setVisibility(showBar ? View.VISIBLE : View.GONE);
++        strip.setVisibility(View.VISIBLE);
++    }
++
++    private void stripAvailable() {
++        updBusy = updInstalling = false;
++        stripState("Build " + updBuild + " is ready", "You have build " + com.limelight.BuildConfig.SOLINEAR_BUILD + " · What's new", "Update", false, false);
++        stripSub.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Updater.NOTES))));
++        stripBtn.setOnClickListener(v -> startUpdate());
++    }
++
++    private void startUpdate() {
++        updBusy = true;
++        stripState("Downloading build " + updBuild, "0%", "", false, true);
++        stripProgress.setIndeterminate(true);
++        Updater.install(this, updUrl, new Updater.ProgressCallback() {
++            @Override public void progress(long bytes, long total) {
++                stripProgress.setIndeterminate(total <= 0);
++                if (total > 0) { stripProgress.setProgress((int) (100 * bytes / total)); stripSub.setText(100 * bytes / total + "%"); }
++            }
++            @Override public void installing() {
++                updInstalling = true;
++                stripState("Installing build " + updBuild, "Confirm in the Android installer", "", false, false);
++            }
++            @Override public void error(String message) {
++                updBusy = false;
++                stripState("Update failed", message, "Retry", true, false);
++                stripBtn.setOnClickListener(v -> startUpdate());
++            }
++        });
++    }
++
+     private void bg(Runnable r) { new Thread(r).start(); }
+ 
+     private void toast(String s) { ui.post(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }
+diff --git a/app/src/main/java/com/solinear/SettingsActivity.java b/app/src/main/java/com/solinear/SettingsActivity.java
+new file mode 100644
+index 00000000..86c30c7b
+--- /dev/null
++++ b/app/src/main/java/com/solinear/SettingsActivity.java
+@@ -0,0 +1,33 @@
++package com.solinear;
++
++import android.app.AlertDialog;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.widget.Toast;
++
++import com.limelight.BuildConfig;
++import com.solinear.ui.Sliders;
++
++/** Solinear's own options. Moonlight's are on the Advanced page. */
++public class SettingsActivity extends SettingsPage {
++    @Override String title() { return "Settings"; }
++
++    @Override
++    void build() {
++        SharedPreferences sp = getSharedPreferences("solinear", MODE_PRIVATE);
++        kicker("01 // Stream");
++        page.addView(Sliders.bitrate(this, "Quality"));
++        page.addView(Sliders.dragSpeed(this));
++        kicker("02 // Privacy on the host");
++        // shortcut: only saved for now; the host does not act on these yet
++        toggle("Black out its screens", sp.getBoolean("privacy_blackout", false), on -> sp.edit().putBoolean("privacy_blackout", on).apply());
++        toggle("Lock when I leave", sp.getBoolean("privacy_lock", false), on -> sp.edit().putBoolean("privacy_lock", on).apply());
++        kicker("03 // App");
++        row("Language", "System ›", () -> Toast.makeText(this, "More languages are coming.", Toast.LENGTH_SHORT).show());
++        row("Advanced", "›", () -> startActivity(new Intent(this, AdvancedActivity.class)));
++        row("About · build " + BuildConfig.SOLINEAR_BUILD, "›", () ->
++                new AlertDialog.Builder(this).setTitle("Solinear")
++                        .setMessage("Build " + BuildConfig.SOLINEAR_BUILD + "\n" + BuildConfig.VERSION_NAME)
++                        .setPositiveButton("OK", null).show());
++    }
++}
+diff --git a/app/src/main/java/com/solinear/SettingsPage.java b/app/src/main/java/com/solinear/SettingsPage.java
+new file mode 100644
+index 00000000..05c2fc21
+--- /dev/null
++++ b/app/src/main/java/com/solinear/SettingsPage.java
+@@ -0,0 +1,122 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.res.ColorStateList;
++import android.os.Bundle;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Switch;
++import android.widget.TextView;
++
++import com.solinear.ui.Sol;
++
++import java.util.function.Consumer;
++
++/** Base for the Settings and Advanced pages: a back arrow, a title and scrolling rows in Solinear's look. */
++abstract class SettingsPage extends Activity {
++    protected LinearLayout page;
++
++    abstract String title();
++
++    /** Adds the page's rows; called again after a reset. */
++    abstract void build();
++
++    @Override
++    protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        getWindow().setStatusBarColor(Sol.BG);
++        getWindow().setNavigationBarColor(Sol.BG);
++        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Sol.BG));
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        int p = Sol.dp(this, 20);
++        root.setPadding(p, p, p, p);
++        LinearLayout top = new LinearLayout(this);
++        top.setGravity(Gravity.CENTER_VERTICAL);
++        TextView back = Sol.text(this, "‹", 24, Sol.TEXT, false);
++        back.setGravity(Gravity.CENTER);
++        back.setContentDescription("Back");
++        back.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
++        back.setOnClickListener(v -> finish());
++        top.addView(back, new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 44)));
++        TextView word = Sol.text(this, title().toUpperCase(), 20, Sol.TEXT, true);
++        word.setLetterSpacing(0.16f);
++        word.setPadding(Sol.dp(this, 14), 0, 0, 0);
++        top.addView(word);
++        root.addView(top);
++        View rule = new View(this);
++        rule.setBackgroundColor(Sol.LINE);
++        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, Sol.dp(this, 1));
++        rlp.setMargins(0, Sol.dp(this, 12), 0, Sol.dp(this, 4));
++        root.addView(rule, rlp);
++        page = new LinearLayout(this);
++        page.setOrientation(LinearLayout.VERTICAL);
++        ScrollView sv = new ScrollView(this);
++        sv.setVerticalScrollBarEnabled(false);
++        sv.addView(page);
++        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
++        FrameLayout frame = new FrameLayout(this);
++        frame.setBackgroundColor(Sol.BG);
++        frame.setFitsSystemWindows(true);
++        frame.addView(root);
++        setContentView(frame);
++        build();
++    }
++
++    void kicker(String s) {
++        TextView t = Sol.kicker(this, s);
++        t.setPadding(0, Sol.dp(this, 18), 0, Sol.dp(this, 4));
++        page.addView(t);
++    }
++
++    /** Label on the left, a grey value on the right; a null click makes it a plain line. */
++    TextView row(String label, String value, Runnable click) {
++        LinearLayout r = new LinearLayout(this);
++        r.setGravity(Gravity.CENTER_VERTICAL);
++        r.setPadding(0, Sol.dp(this, 12), 0, Sol.dp(this, 12));
++        r.addView(Sol.text(this, label, 13, Sol.TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
++        TextView v = Sol.text(this, value, 12, Sol.MUTED, false);
++        r.addView(v);
++        if (click != null) {
++            r.setBackground(Sol.pressable(this, 0, Sol.PRESSED, 0));
++            r.setOnClickListener(x -> click.run());
++        }
++        page.addView(r);
++        return v;
++    }
++
++    Switch toggle(String label, boolean on, Consumer<Boolean> changed) {
++        LinearLayout r = new LinearLayout(this);
++        r.setGravity(Gravity.CENTER_VERTICAL);
++        r.setPadding(0, Sol.dp(this, 8), 0, Sol.dp(this, 8));
++        r.addView(Sol.text(this, label, 13, Sol.TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
++        Switch s = new Switch(this);
++        s.setChecked(on);
++        s.setContentDescription(label);
++        int[][] st = {{android.R.attr.state_checked}, {}};
++        s.setThumbTintList(new ColorStateList(st, new int[]{0xFF000000, 0xFF666666}));
++        s.setTrackTintList(new ColorStateList(st, new int[]{0xFFECECEC, 0xFF222222}));
++        s.setOnCheckedChangeListener((b, c) -> changed.accept(c));
++        r.addView(s);
++        r.setOnClickListener(v -> s.toggle());
++        page.addView(r);
++        return s;
++    }
++
++    /** A row that opens a single-choice list and shows the chosen label. */
++    void choice(String label, String[] names, String[] values, String current, Consumer<String> save) {
++        int[] sel = {java.util.Arrays.asList(values).indexOf(current)};
++        TextView[] val = new TextView[1];
++        val[0] = row(label, (sel[0] >= 0 ? names[sel[0]] : current) + " ›", () ->
++                new AlertDialog.Builder(this).setTitle(label).setSingleChoiceItems(names, sel[0], (d, i) -> {
++                    d.dismiss();
++                    sel[0] = i;
++                    val[0].setText(names[i] + " ›");
++                    save.accept(values[i]);
++                }).show());
++    }
++}
+diff --git a/app/src/main/java/com/solinear/SolinearNet.java b/app/src/main/java/com/solinear/SolinearNet.java
+index 981e4340..3e1e9616 100644
+--- a/app/src/main/java/com/solinear/SolinearNet.java
++++ b/app/src/main/java/com/solinear/SolinearNet.java
+@@ -27,6 +27,10 @@ public class SolinearNet {
+ 
+     private static final SolinearNet INSTANCE = new SolinearNet();
+     private static final MediaType JSON = MediaType.get("application/json");
++    private static final OkHttpClient HTTP = new OkHttpClient();
++
++    /** The one shared client (and connection pool); take newBuilder() for different timeouts. */
++    public static OkHttpClient http() { return HTTP; }
+ 
+     private String base;
+     private String token;
+@@ -43,7 +47,7 @@ public class SolinearNet {
+ 
+     public Result call(String method, String path, JSONObject body, int timeoutMs) {
+         if (base == null) return new Result(0, new JSONObject()); // node not started yet
+-        OkHttpClient c = new OkHttpClient.Builder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build();
++        OkHttpClient c = HTTP.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build();
+         Request.Builder rb = new Request.Builder().url(base + path).header("Authorization", "Bearer " + token);
+         if (method.equals("GET")) {
+             rb.get();
+diff --git a/app/src/main/java/com/solinear/Updater.java b/app/src/main/java/com/solinear/Updater.java
+index d8b04ffb..f2fd2de0 100644
+--- a/app/src/main/java/com/solinear/Updater.java
++++ b/app/src/main/java/com/solinear/Updater.java
+@@ -38,6 +38,7 @@ public class Updater {
+     public interface ProgressCallback {
+         void progress(long bytes, long total); // total is -1 when unknown
+         void error(String message);
++        default void installing() { } // download done, handed to the system installer
+     }
+ 
+     /** N from "... build N", or -1. */
+@@ -62,6 +63,8 @@ public class Updater {
+         return null;
+     }
+ 
++    public static final String NOTES = "https://github.com/v7ren/potato-remote-desktop-wrapper/releases/tag/android-build";
++
+     private static File apk(Context c) { return new File(new File(c.getCacheDir(), "update"), ASSET); }
+ 
+     /** Background check; calls back on the main thread only if a newer build exists. Local builds (0) never update. */
+@@ -72,7 +75,7 @@ public class Updater {
+         new Thread(() -> {
+             apk(app).delete(); // leftover from an earlier update
+             try {
+-                OkHttpClient http = new OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build();
++                OkHttpClient http = SolinearNet.http().newBuilder().callTimeout(10, TimeUnit.SECONDS).build();
+                 Request req = new Request.Builder().url(RELEASE).header("Accept", "application/vnd.github+json").build();
+                 try (Response r = http.newCall(req).execute()) {
+                     if (!r.isSuccessful() || r.body() == null) return;
+@@ -98,7 +101,7 @@ public class Updater {
+             File f = apk(app);
+             try {
+                 f.getParentFile().mkdirs();
+-                OkHttpClient http = new OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build();
++                OkHttpClient http = SolinearNet.http().newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build();
+                 try (Response r = http.newCall(new Request.Builder().url(url).build()).execute()) {
+                     if (!r.isSuccessful() || r.body() == null) throw new Exception("HTTP " + r.code());
+                     long total = r.body().contentLength(), done = 0;
+@@ -112,6 +115,7 @@ public class Updater {
+                         }
+                     }
+                 }
++                MAIN.post(cb::installing);
+                 commit(app, f);
+             } catch (Exception e) {
+                 f.delete();
+diff --git a/app/src/main/java/com/solinear/ui/Sliders.java b/app/src/main/java/com/solinear/ui/Sliders.java
+new file mode 100644
+index 00000000..580772ce
+--- /dev/null
++++ b/app/src/main/java/com/solinear/ui/Sliders.java
+@@ -0,0 +1,51 @@
++package com.solinear.ui;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.preference.PreferenceManager;
++import android.widget.LinearLayout;
++
++import com.limelight.preferences.PreferenceConfiguration;
++import com.solinear.stream.Viewport;
++
++import java.util.Locale;
++
++/** The two Solinear sliders, shared by the Settings page and the in-stream menu. */
++public final class Sliders {
++    private Sliders() { }
++
++    private static final float[] PRESETS = {0.75f, 1.5f, 2.5f, 4f};
++    private static final String[] NAMES = {"Slow", "Normal", "Fast", "Very fast"};
++    // progress p is the speed 0.25 + p * 0.05, up to 10
++    private static final int SPEED_MAX = 195;
++
++    private static float speedOf(int p) { return 0.25f + p * 0.05f; }
++
++    private static int snapSpeed(int p) {
++        for (float s : PRESETS) if (Math.abs(speedOf(p) - s) <= 0.12f * s) return Math.round((s - 0.25f) / 0.05f);
++        return p;
++    }
++
++    private static String speedLabel(int p) {
++        float v = speedOf(p);
++        for (int i = 0; i < PRESETS.length; i++) if (Math.abs(v - PRESETS[i]) < 0.001f) return NAMES[i];
++        return String.format(Locale.US, "%.2fx", v);
++    }
++
++    /** Drag speed (gaming mode, mouse stick); same pref Viewport reads. */
++    public static LinearLayout dragSpeed(Context c) {
++        SharedPreferences sp = c.getSharedPreferences("solinear", Context.MODE_PRIVATE);
++        int p = Math.max(0, Math.min(SPEED_MAX, Math.round((sp.getFloat(Viewport.LOOK_SPEED, 1.5f) - 0.25f) / 0.05f)));
++        return Sol.sliderRow(c, "Drag speed", SPEED_MAX, p, Sliders::snapSpeed, Sliders::speedLabel,
++                q -> sp.edit().putFloat(Viewport.LOOK_SPEED, speedOf(q)).apply());
++    }
++
++    /** Video bitrate in Mbps: Moonlight's own pref (seekbar_bitrate_kbps, in kbps, 500 to 150000, step 500). */
++    public static LinearLayout bitrate(Context c, String title) {
++        SharedPreferences moon = PreferenceManager.getDefaultSharedPreferences(c);
++        int kbps = moon.getInt("seekbar_bitrate_kbps", PreferenceConfiguration.getDefaultBitrate(c));
++        int p = Math.max(0, Math.min(299, (kbps - 500) / 500));
++        return Sol.sliderRow(c, title, 299, p, q -> q, q -> String.format(Locale.US, "%.1f Mbps", (500 + q * 500) / 1000f),
++                q -> moon.edit().putInt("seekbar_bitrate_kbps", 500 + q * 500).apply());
++    }
++}
+diff --git a/app/src/main/java/com/solinear/ui/Sol.java b/app/src/main/java/com/solinear/ui/Sol.java
+index ec284ba5..5bd28d24 100644
+--- a/app/src/main/java/com/solinear/ui/Sol.java
++++ b/app/src/main/java/com/solinear/ui/Sol.java
+@@ -11,9 +11,12 @@ import android.view.View;
+ import android.view.WindowInsets;
+ import android.widget.Button;
+ import android.widget.LinearLayout;
++import android.widget.SeekBar;
+ import android.widget.TextView;
+ 
+ import java.util.function.IntConsumer;
++import java.util.function.IntFunction;
++import java.util.function.IntUnaryOperator;
+ 
+ /** Solinear's look (app/ui/style.css) for the native screens: palette, fonts and small view factories. */
+ public final class Sol {
+@@ -157,4 +160,36 @@ public final class Sol {
+             cells[i].setTypeface(i == sel ? monoBold(cells[i].getContext()) : mono(cells[i].getContext()));
+         }
+     }
++
++    /** Title and live value on one line, a thin slider under it. snap adjusts the raw progress; commit runs when the finger lifts. */
++    public static LinearLayout sliderRow(Context c, String title, int max, int progress, IntUnaryOperator snap,
++                                         IntFunction<String> value, IntConsumer commit) {
++        LinearLayout col = new LinearLayout(c);
++        col.setOrientation(LinearLayout.VERTICAL);
++        col.setPadding(0, dp(c, 6), 0, dp(c, 6));
++        LinearLayout head = new LinearLayout(c);
++        head.addView(text(c, title, 13, TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
++        TextView val = text(c, value.apply(progress), 12, MUTED, false);
++        head.addView(val);
++        col.addView(head);
++        SeekBar sb = new SeekBar(c);
++        sb.setMax(max);
++        sb.setProgress(progress);
++        sb.setPadding(dp(c, 12), dp(c, 8), dp(c, 12), dp(c, 8));
++        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(TEXT));
++        sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(BORDER_HI));
++        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(TEXT));
++        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++            @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
++                if (!user) return;
++                int q = snap.applyAsInt(p);
++                if (q != p) b.setProgress(q);
++                val.setText(value.apply(q));
++            }
++            @Override public void onStartTrackingTouch(SeekBar b) { }
++            @Override public void onStopTrackingTouch(SeekBar b) { commit.accept(b.getProgress()); }
++        });
++        col.addView(sb, new LinearLayout.LayoutParams(-1, -2));
++        return col;
++    }
+ }
+-- 
+2.51.1.windows.1
+

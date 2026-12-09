@@ -1,0 +1,1807 @@
+From e05575390003e0f6ebd154560058250511ff3eee Mon Sep 17 00:00:00 2001
+From: builder <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 03:51:49 +0800
+Subject: [PATCH 22/51] Phone as controller (PadActivity: trackpad, numpad,
+ macro pad, keys controller; in-stream Deck-style controller with gyro) and
+ stream screens translated (zh-TW), Game follows the app language
+
+---
+ app/src/main/AndroidManifest.xml              |   2 +
+ app/src/main/java/com/limelight/Game.java     |   3 +
+ .../java/com/solinear/DevicesActivity.java    |   5 +
+ app/src/main/java/com/solinear/Lang.java      |   4 +-
+ .../main/java/com/solinear/PadActivity.java   | 257 +++++++++++++++
+ .../java/com/solinear/stream/GamePadView.java | 306 ++++++++++++++++--
+ .../java/com/solinear/stream/HostFiles.java   |   9 +-
+ .../java/com/solinear/stream/KeyBarView.java  |  19 +-
+ .../java/com/solinear/stream/Screenshot.java  |   6 +-
+ .../com/solinear/stream/StreamControls.java   | 206 +++++++-----
+ .../com/solinear/stream/VirtualMouseView.java |   4 +-
+ .../main/res/values-zh-rTW/sol_strings.xml    | 139 ++++++++
+ app/src/main/res/values/sol_strings.xml       | 141 +++++++-
+ 13 files changed, 968 insertions(+), 133 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/PadActivity.java
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 22fab65f..e59f01a7 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -104,6 +104,8 @@
+ 
+         <activity android:name="com.solinear.SettingsActivity" android:exported="false" />
+         <activity android:name="com.solinear.AdvancedActivity" android:exported="false" />
++        <activity android:name="com.solinear.PadActivity" android:exported="false"
++            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+ 
+         <activity
+             android:name=".PcView"
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index b910cb2f..0fc14a94 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -182,6 +182,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     public static final String EXTRA_APP_HDR = "HDR";
+     public static final String EXTRA_SERVER_CERT = "ServerCert";
+ 
++    @Override
++    protected void attachBaseContext(android.content.Context base) { super.attachBaseContext(com.solinear.Lang.wrap(base)); }
++
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index a1197c59..fc15f928 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -554,6 +554,7 @@ public class DevicesActivity extends Activity {
+ 
+     private void menu(Device d) {
+         List<Integer> acts = new ArrayList<>();
++        acts.add(R.string.sol_use_controller);
+         acts.add(R.string.sol_restart);
+         acts.add(R.string.sol_shut_down);
+         if (d.sleepOk) acts.add(R.string.sol_sleep);
+@@ -561,6 +562,10 @@ public class DevicesActivity extends Activity {
+         for (int i = 0; i < names.length; i++) names[i] = getString(acts.get(i));
+         new AlertDialog.Builder(this).setTitle(d.name).setItems(names, (dlg, i) -> {
+             int a = acts.get(i);
++            if (a == R.string.sol_use_controller) {
++                startActivity(new Intent(this, PadActivity.class).putExtra("ip", d.ip).putExtra("name", d.name));
++                return;
++            }
+             int msg = a == R.string.sol_restart ? R.string.sol_confirm_restart
+                     : a == R.string.sol_shut_down ? R.string.sol_confirm_shutdown : R.string.sol_confirm_sleep;
+             new AlertDialog.Builder(this).setMessage(getString(msg, d.name))
+diff --git a/app/src/main/java/com/solinear/Lang.java b/app/src/main/java/com/solinear/Lang.java
+index e2649116..35f37eec 100644
+--- a/app/src/main/java/com/solinear/Lang.java
++++ b/app/src/main/java/com/solinear/Lang.java
+@@ -6,14 +6,14 @@ import android.content.res.Configuration;
+ import java.util.Locale;
+ 
+ /** App language: "" follows the phone, else a language tag ("en", "zh-TW"). No AppCompat, so each Solinear activity wraps its base context. */
+-final class Lang {
++public final class Lang {
+     private Lang() { }
+ 
+     static final String[] TAGS = {"", "en", "zh-TW"};
+ 
+     static String get(Context c) { return c.getSharedPreferences("solinear", Context.MODE_PRIVATE).getString("lang", ""); }
+ 
+-    static Context wrap(Context base) {
++    public static Context wrap(Context base) {
+         String tag = get(base);
+         if (tag.isEmpty()) return base;
+         Configuration cfg = new Configuration(base.getResources().getConfiguration());
+diff --git a/app/src/main/java/com/solinear/PadActivity.java b/app/src/main/java/com/solinear/PadActivity.java
+new file mode 100644
+index 00000000..e7438952
+--- /dev/null
++++ b/app/src/main/java/com/solinear/PadActivity.java
+@@ -0,0 +1,257 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.content.Context;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.view.Gravity;
++import android.view.HapticFeedbackConstants;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import com.limelight.R;
++import com.solinear.stream.GamePadView;
++import com.solinear.ui.Sol;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++
++/**
++ * The phone as a desk controller (no stream): trackpad, numpad, macro pad and a keys-and-mouse controller.
++ * Everything goes to the host agent as POST /peer/&lt;ip&gt;/agent/input {events:[...]}, one request at a time;
++ * movement and scrolling are merged while a request is in flight.
++ */
++public class PadActivity extends Activity {
++    private static final int MAX_QUEUE = 256;
++    private final ArrayList<JSONObject> q = new ArrayList<>();
++    private boolean busy;
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private String ip, name;
++    private TextView status;
++    private int tab;
++    private boolean noInput; // the host answered 404: its agent has no /input yet
++    private final View[] pages = new View[4];
++    private float gx, gy;
++
++    @Override
++    protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
++
++    @Override
++    protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        ip = getIntent().getStringExtra("ip");
++        name = getIntent().getStringExtra("name");
++        getWindow().setStatusBarColor(Sol.BG);
++        getWindow().setNavigationBarColor(Sol.BG);
++        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Sol.BG));
++        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
++                | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
++        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        int p = Sol.dp(this, 8);
++        root.setPadding(p, p, p, p);
++
++        LinearLayout top = new LinearLayout(this);
++        top.setGravity(Gravity.CENTER_VERTICAL);
++        String[] tabs = {getString(R.string.sol_pad_tab_trackpad), getString(R.string.sol_pad_tab_numpad),
++                getString(R.string.sol_pad_tab_macro), getString(R.string.sol_pad_tab_controller)};
++        top.addView(Sol.segmented(this, tabs, 0, this::show), new LinearLayout.LayoutParams(0, -2, 1));
++        TextView x = Sol.text(this, "✕", 16, Sol.TEXT, false);
++        x.setGravity(Gravity.CENTER);
++        x.setContentDescription(getString(R.string.sol_pad_close));
++        x.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
++        x.setOnClickListener(v -> finish());
++        LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 40));
++        xl.leftMargin = Sol.dp(this, 8);
++        top.addView(x, xl);
++        root.addView(top);
++
++        status = Sol.text(this, "", 11, Sol.DIM, false);
++        status.setPadding(Sol.dp(this, 4), Sol.dp(this, 4), 0, Sol.dp(this, 4));
++        root.addView(status);
++
++        FrameLayout body = new FrameLayout(this);
++        pages[0] = trackpad();
++        pages[1] = numpad();
++        pages[2] = new GamePadView(this, padListener(), GamePadView.PAD);
++        pages[3] = new GamePadView(this, padListener(), GamePadView.CONTROLLER_KEYS);
++        for (View v : pages) body.addView(v, new FrameLayout.LayoutParams(-1, -1));
++        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
++        setContentView(root);
++        show(0);
++    }
++
++    private void show(int i) {
++        tab = i;
++        for (int k = 0; k < pages.length; k++) pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
++        note();
++    }
++
++    private void note() {
++        status.setTextColor(noInput ? Sol.RED : Sol.DIM);
++        status.setText(noInput ? getString(R.string.sol_pad_newer) : (name == null ? "" : name) + (tab == 3 ? "  ·  " + getString(R.string.sol_pad_keys_note) : ""));
++    }
++
++    // ---------- sending ----------
++
++    private void ev(String t, Object... kv) {
++        try {
++            JSONObject o = new JSONObject().put("t", t);
++            for (int i = 0; i < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]);
++            synchronized (q) {
++                JSONObject last = q.isEmpty() ? null : q.get(q.size() - 1);
++                if (last != null && last.optString("t").equals(t) && (t.equals("move") || t.equals("scroll"))) { // merge while in flight
++                    for (int i = 0; i < kv.length; i += 2) last.put((String) kv[i], last.optInt((String) kv[i]) + (Integer) kv[i + 1]);
++                } else if (q.size() < MAX_QUEUE || !(t.equals("move") || t.equals("scroll"))) {
++                    q.add(o);
++                }
++                if (busy || noInput) return;
++                busy = true;
++            }
++            new Thread(this::drain).start();
++        } catch (Exception ignored) { }
++    }
++
++    private void drain() {
++        while (true) {
++            JSONArray a;
++            synchronized (q) {
++                if (q.isEmpty()) { busy = false; return; }
++                a = new JSONArray(q);
++                q.clear();
++            }
++            SolinearNet.Result r;
++            try { r = SolinearNet.get().call("POST", "/peer/" + ip + "/agent/input", new JSONObject().put("events", a), 3000); }
++            catch (Exception e) { r = null; }
++            boolean none = r != null && r.code == 404;
++            if (none != noInput) { noInput = none; ui.post(this::note); }
++            if (none) { synchronized (q) { q.clear(); busy = false; } return; }
++        }
++    }
++
++    private void key(int vk, boolean down) { ev("key", "vk", vk, "down", down); }
++
++    private void button(String b, boolean down) { ev("button", "b", b, "down", down); }
++
++    private GamePadView.Listener padListener() {
++        return new GamePadView.Listener() {
++            public void key(short vk, boolean down) { PadActivity.this.key(vk, down); }
++            public void mouseButton(byte b, boolean down) { button(b == 1 ? "left" : b == 2 ? "middle" : "right", down); }
++            public void scroll(int notches) { ev("scroll", "dy", notches); }
++            public void mouseMove(short dx, short dy) { ev("move", "dx", (int) dx, "dy", (int) dy); }
++            public void freeFinger(int phase, float x, float y, long time) { }
++            public void close() { show(0); }
++            public void language() { PadActivity.this.key(0x5B, true); PadActivity.this.key(0x20, true); PadActivity.this.key(0x20, false); PadActivity.this.key(0x5B, false); }
++            public void gyro(float x, float y, float z) { // aim with the phone
++                gx -= y * 12; gy -= x * 12;
++                int dx = (int) gx, dy = (int) gy;
++                gx -= dx; gy -= dy;
++                if (dx != 0 || dy != 0) ev("move", "dx", dx, "dy", dy);
++            }
++        };
++    }
++
++    // ---------- pages ----------
++
++    private View trackpad() {
++        LinearLayout col = new LinearLayout(this);
++        col.setOrientation(LinearLayout.VERTICAL);
++        View pad = new View(this) {
++            private float lx, ly, fx, fy, moved, sy;
++            private int most;
++            private long t0;
++
++            @Override
++            public boolean onTouchEvent(MotionEvent e) {
++                int n = e.getPointerCount(), act = e.getActionMasked();
++                float cx = 0, cy = 0;
++                for (int i = 0; i < n; i++) { cx += e.getX(i); cy += e.getY(i); }
++                cx /= n; cy /= n;
++                if (act == MotionEvent.ACTION_DOWN) { most = 1; moved = 0; t0 = e.getEventTime(); fx = fy = sy = 0; lx = cx; ly = cy; }
++                if (act == MotionEvent.ACTION_POINTER_DOWN || act == MotionEvent.ACTION_POINTER_UP) { most = Math.max(most, n); lx = cx; ly = cy; return true; }
++                if (act == MotionEvent.ACTION_MOVE) {
++                    float dx = cx - lx, dy = cy - ly;
++                    lx = cx; ly = cy;
++                    moved += Math.abs(dx) + Math.abs(dy);
++                    if (n == 1 && most == 1) {
++                        float m = 1.2f + Math.min((float) Math.hypot(dx, dy) / 12f, 2f); // a little acceleration
++                        fx += dx * m; fy += dy * m;
++                        int mx = (int) fx, my = (int) fy;
++                        fx -= mx; fy -= my;
++                        if (mx != 0 || my != 0) ev("move", "dx", mx, "dy", my);
++                    } else if (n >= 2) {
++                        sy += dy / Sol.dp(getContext(), 16); // finger down = scroll up, like a touchpad
++                        int s = (int) sy;
++                        sy -= s;
++                        if (s != 0) ev("scroll", "dy", s);
++                    }
++                }
++                if (act == MotionEvent.ACTION_UP) {
++                    long dt = e.getEventTime() - t0;
++                    if (most == 1 && moved < Sol.dp(getContext(), 8) && dt < 250) click("left");
++                    else if (most == 2 && moved < Sol.dp(getContext(), 14) && dt < 350) click("right");
++                }
++                return true;
++            }
++
++            private void click(String b) {
++                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
++                button(b, true);
++                button(b, false);
++            }
++        };
++        pad.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
++        col.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
++        LinearLayout btns = new LinearLayout(this);
++        btns.addView(hold(getString(R.string.sol_pad_left_click), v -> button("left", true), v -> button("left", false)), new LinearLayout.LayoutParams(0, Sol.dp(this, 52), 1));
++        btns.addView(hold(getString(R.string.sol_pad_right_click), v -> button("right", true), v -> button("right", false)), new LinearLayout.LayoutParams(0, Sol.dp(this, 52), 1));
++        col.addView(btns);
++        return col;
++    }
++
++    private TextView hold(String label, View.OnClickListener down, View.OnClickListener up) {
++        TextView t = Sol.text(this, label, 12, Sol.TEXT, true);
++        t.setGravity(Gravity.CENTER);
++        t.setBackground(Sol.pressable(this, Sol.SURFACE, Sol.PRESSED, Sol.LINE));
++        t.setOnTouchListener((v, e) -> {
++            int a = e.getActionMasked();
++            if (a == MotionEvent.ACTION_DOWN) { v.setPressed(true); v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); down.onClick(v); }
++            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { v.setPressed(false); up.onClick(v); }
++            return true;
++        });
++        return t;
++    }
++
++    private View numpad() {
++        Object[][][] rows = {
++                {{"NumLk", 0x90, 1}, {"/", 0x6F, 1}, {"*", 0x6A, 1}, {"−", 0x6D, 1}},
++                {{"7", 0x67, 1}, {"8", 0x68, 1}, {"9", 0x69, 1}, {"+", 0x6B, 1}},
++                {{"4", 0x64, 1}, {"5", 0x65, 1}, {"6", 0x66, 1}, {"⌫", 0x08, 1}},
++                {{"1", 0x61, 1}, {"2", 0x62, 1}, {"3", 0x63, 1}, {"Enter", 0x0D, 1}},
++                {{"0", 0x60, 2}, {".", 0x6E, 1}, {"Tab", 0x09, 1}},
++        };
++        LinearLayout col = new LinearLayout(this);
++        col.setOrientation(LinearLayout.VERTICAL);
++        for (Object[][] r : rows) {
++            LinearLayout row = new LinearLayout(this);
++            for (Object[] k : r) {
++                int vk = (Integer) k[1];
++                TextView t = hold((String) k[0], v -> key(vk, true), v -> key(vk, false));
++                t.setTextSize(18);
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, (Integer) k[2]);
++                lp.setMargins(2, 2, 2, 2);
++                row.addView(t, lp);
++            }
++            col.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
++        }
++        return col;
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/GamePadView.java b/app/src/main/java/com/solinear/stream/GamePadView.java
+index a68e5340..5e3b4b1e 100644
+--- a/app/src/main/java/com/solinear/stream/GamePadView.java
++++ b/app/src/main/java/com/solinear/stream/GamePadView.java
+@@ -6,6 +6,10 @@ import android.content.SharedPreferences;
+ import android.graphics.Canvas;
+ import android.graphics.Paint;
+ import android.graphics.drawable.GradientDrawable;
++import android.hardware.Sensor;
++import android.hardware.SensorEvent;
++import android.hardware.SensorEventListener;
++import android.hardware.SensorManager;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.text.InputType;
+@@ -18,18 +22,24 @@ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+ 
++import com.limelight.R;
++import com.limelight.nvstream.input.ControllerPacket;
+ import com.solinear.ui.Sol;
+ 
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ /**
+  * Game pad overlay over the whole stream: sticks and buttons the user can move, resize, add, remove and re-map
+  * (✎). A button is a key, a mouse button or the wheel; a stick is W/A/S/D, the arrow keys or the mouse.
+  * Touches outside the controls fall through to the stream. The layout is kept in the "solinear" prefs.
++ * kind CONTROLLER adds pads, analog sticks, triggers and gamepad buttons (sent through the gp* callbacks) and a
++ * gyro switch; CONTROLLER_KEYS is the same layout mapped to keys and mouse, for a host with no virtual pad.
+  */
+ public class GamePadView extends FrameLayout {
+     public interface Listener {
+@@ -41,9 +51,16 @@ public class GamePadView extends FrameLayout {
+         void freeFinger(int phase, float x, float y, long time);
+         void close();
+         void language(); // switch the host's input language
++        default void gpButton(int flag, boolean down) { } // ControllerPacket flag
++        default void gpTrigger(boolean right, boolean down) { }
++        default void gpStick(boolean right, float x, float y) { } // -1..1, y up positive
++        default void gpTouch(int phase, float x, float y) { } // pad: 0 down, 1 move, 2 up; x, y 0..1
++        default void gyro(float x, float y, float z) { } // rad/s, in screen axes
+     }
+ 
+-    private static final String PREF = "pad_layout";
++    public static final int PAD = 0, CONTROLLER = 1, CONTROLLER_KEYS = 2;
++
++    private static final String[] PREFS = {"pad_layout", "pad_layout_ctl", "pad_layout_ctlkeys"};
+     /** label, action: "k:<vk>" a key, "m:<1|2|3>" a mouse button, "w:<1|-1>" the wheel */
+     private static final String[][] BUTTON_ACTIONS = {
+             {"Left click", "m:1"}, {"Right click", "m:3"}, {"Middle click", "m:2"}, {"Wheel up", "w:1"}, {"Wheel down", "w:-1"},
+@@ -56,9 +73,30 @@ public class GamePadView extends FrameLayout {
+             {"F1", "k:112"}, {"F2", "k:113"}, {"F3", "k:114"}, {"F4", "k:115"}, {"F5", "k:116"}, {"F11", "k:122"},
+     };
+     private static final String[][] STICK_ACTIONS = {{"W A S D", "wasd"}, {"Arrow keys", "arrows"}, {"Mouse", "mouse"}};
++    private static final String[][] GP_STICK_ACTIONS = {{"Left stick", "ls"}, {"Right stick", "rs"}, {"W A S D", "wasd"}, {"Arrow keys", "arrows"}, {"Mouse", "mouse"}};
++    private static final String[][] PAD_ACTIONS = {{"Mouse", "mouse"}};
++    private static final String[][] GP_PAD_ACTIONS = {{"Touchpad", "tp"}, {"Mouse", "mouse"}};
++    private static final String[][] GP_ACTIONS = {
++            {"Pad A", "g:" + ControllerPacket.A_FLAG}, {"Pad B", "g:" + ControllerPacket.B_FLAG}, {"Pad X", "g:" + ControllerPacket.X_FLAG},
++            {"Pad Y", "g:" + ControllerPacket.Y_FLAG}, {"D-pad up", "g:" + ControllerPacket.UP_FLAG}, {"D-pad down", "g:" + ControllerPacket.DOWN_FLAG},
++            {"D-pad left", "g:" + ControllerPacket.LEFT_FLAG}, {"D-pad right", "g:" + ControllerPacket.RIGHT_FLAG},
++            {"LB", "g:" + ControllerPacket.LB_FLAG}, {"RB", "g:" + ControllerPacket.RB_FLAG}, {"LT", "g:-1"}, {"RT", "g:-2"},
++            {"L3", "g:" + ControllerPacket.LS_CLK_FLAG}, {"R3", "g:" + ControllerPacket.RS_CLK_FLAG},
++            {"Start", "g:" + ControllerPacket.PLAY_FLAG}, {"Back", "g:" + ControllerPacket.BACK_FLAG}, {"Guide", "g:" + ControllerPacket.SPECIAL_BUTTON_FLAG},
++    };
++    /** English action name to its string, for the names that are words (key names stay as they are). */
++    private static final Map<String, Integer> NAMES = new HashMap<>();
++    static {
++        Object[] n = {"Left click", R.string.sol_pad_left_click, "Right click", R.string.sol_pad_right_click, "Middle click", R.string.sol_pad_middle_click,
++                "Wheel up", R.string.sol_pad_wheel_up, "Wheel down", R.string.sol_pad_wheel_down, "Arrow keys", R.string.sol_pad_arrow_keys,
++                "Mouse", R.string.sol_pad_mouse, "Left stick", R.string.sol_pad_left_stick, "Right stick", R.string.sol_pad_right_stick,
++                "Touchpad", R.string.sol_pad_touchpad, "D-pad up", R.string.sol_pad_dpad_up, "D-pad down", R.string.sol_pad_dpad_down,
++                "D-pad left", R.string.sol_pad_dpad_left, "D-pad right", R.string.sol_pad_dpad_right};
++        for (int i = 0; i < n.length; i += 2) NAMES.put((String) n[i], (Integer) n[i + 1]);
++    }
+ 
+     private static class Ctl {
+-        String type, action, label; // type "stick" | "btn"
++        String type, action, label; // type "stick" | "btn" | "pad" (a touch area)
+         boolean toggle;              // a button: tap to press and stay down, tap again to let go
+         float x, y;                  // centre, fraction of the pad
+         int size;                    // dp
+@@ -66,6 +104,11 @@ public class GamePadView extends FrameLayout {
+     }
+ 
+     private final Listener listener;
++    private final int kind;
++    private final String pref;
++    private final SensorManager sensors;
++    private final TextView gyroChip;
++    private boolean gyroOn;
+     private final SharedPreferences sp;
+     private final List<Ctl> ctls = new ArrayList<>();
+     private final LinearLayout editBar, inspector;
+@@ -74,20 +117,33 @@ public class GamePadView extends FrameLayout {
+     private boolean editing;
+     private Ctl selected;
+ 
+-    public GamePadView(Context c, Listener listener) {
++    public GamePadView(Context c, Listener listener) { this(c, listener, PAD); }
++
++    public GamePadView(Context c, Listener listener, int kind) {
+         super(c);
+         this.listener = listener;
++        this.kind = kind;
++        pref = PREFS[kind];
++        sensors = (SensorManager) c.getSystemService(Context.SENSOR_SERVICE);
+         sp = c.getSharedPreferences("solinear", Context.MODE_PRIVATE);
++        gyroOn = kind != PAD && sp.getBoolean("pad_gyro", false);
+ 
+         // top right: edit and close
+         LinearLayout corner = new LinearLayout(c);
+-        TextView lang = round(c, "A/中", "Switch the host's input language", v -> listener.language());
++        gyroChip = round(c, "⟲", c.getString(R.string.sol_pad_gyro), v -> setGyro(!gyroOn));
++        if (kind != PAD) {
++            LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34));
++            gl.rightMargin = Sol.dp(c, 10);
++            corner.addView(gyroChip, gl);
++            paintGyro();
++        }
++        TextView lang = round(c, "A/中", c.getString(R.string.sol_pad_lang), v -> listener.language());
+         lang.setTextSize(10);
+         LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34));
+         ll.rightMargin = Sol.dp(c, 10);
+         corner.addView(lang, ll);
+-        corner.addView(round(c, "✎", "Edit the game pad", v -> setEditing(!editing)));
+-        View x = round(c, "✕", "Close the game pad", v -> { setEditing(false); releaseAll(); listener.close(); });
++        corner.addView(round(c, "✎", c.getString(R.string.sol_pad_edit), v -> setEditing(!editing)));
++        View x = round(c, "✕", c.getString(R.string.sol_pad_close), v -> { setEditing(false); releaseAll(); listener.close(); });
+         LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34));
+         xl.leftMargin = Sol.dp(c, 10);
+         corner.addView(x, xl);
+@@ -102,14 +158,15 @@ public class GamePadView extends FrameLayout {
+         editBar.setPadding(Sol.dp(c, 8), Sol.dp(c, 6), Sol.dp(c, 8), Sol.dp(c, 6));
+         editBar.setBackground(Sol.box(c, 0xE60A0A0A, 0xFF333333));
+         LinearLayout row = new LinearLayout(c);
+-        row.addView(chip(c, "+ Button", v -> add("btn")));
+-        row.addView(chip(c, "+ Stick", v -> add("stick")));
+-        row.addView(chip(c, "Look −", v -> look(-0.25f)));
++        row.addView(chip(c, c.getString(R.string.sol_pad_add_button), v -> add("btn")));
++        row.addView(chip(c, c.getString(R.string.sol_pad_add_stick), v -> add("stick")));
++        if (kind != PAD) row.addView(chip(c, c.getString(R.string.sol_pad_add_pad), v -> add("pad")));
++        row.addView(chip(c, c.getString(R.string.sol_pad_look_minus), v -> look(-0.25f)));
+         lookChip = chip(c, "", null);
+         row.addView(lookChip);
+-        row.addView(chip(c, "Look +", v -> look(0.25f)));
+-        row.addView(chip(c, "Reset", v -> { ctls.clear(); load(defaults()); save(); }));
+-        row.addView(chip(c, "Done", v -> setEditing(false)));
++        row.addView(chip(c, c.getString(R.string.sol_pad_look_plus), v -> look(0.25f)));
++        row.addView(chip(c, c.getString(R.string.sol_pad_reset), v -> { ctls.clear(); load(defaults()); save(); }));
++        row.addView(chip(c, c.getString(R.string.sol_pad_done), v -> setEditing(false)));
+         editBar.addView(row);
+         inspector = new LinearLayout(c);
+         actionChip = chip(c, "", v -> pickAction());
+@@ -122,10 +179,10 @@ public class GamePadView extends FrameLayout {
+             select(selected);
+         });
+         inspector.addView(modeChip);
+-        inspector.addView(chip(c, "Label", v -> editLabel()));
+-        inspector.addView(chip(c, "Smaller", v -> resize(-8)));
+-        inspector.addView(chip(c, "Bigger", v -> resize(8)));
+-        inspector.addView(chip(c, "Delete", v -> delete()));
++        inspector.addView(chip(c, c.getString(R.string.sol_pad_label), v -> editLabel()));
++        inspector.addView(chip(c, c.getString(R.string.sol_pad_smaller), v -> resize(-8)));
++        inspector.addView(chip(c, c.getString(R.string.sol_pad_bigger), v -> resize(8)));
++        inspector.addView(chip(c, c.getString(R.string.sol_pad_delete), v -> delete()));
+         editBar.addView(inspector);
+         editBar.setVisibility(GONE);
+         FrameLayout.LayoutParams el = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+@@ -134,7 +191,7 @@ public class GamePadView extends FrameLayout {
+         setOnClickListener(v -> select(null)); // only clickable while editing: a tap on empty space deselects
+ 
+         JSONArray saved;
+-        try { saved = new JSONArray(sp.getString(PREF, "")); } catch (Exception e) { saved = defaults(); }
++        try { saved = new JSONArray(sp.getString(pref, "")); } catch (Exception e) { saved = defaults(); }
+         load(saved.length() > 0 ? saved : defaults());
+         setClickable(false);
+         // keep the controls clear of the gesture bar
+@@ -147,7 +204,8 @@ public class GamePadView extends FrameLayout {
+ 
+     // ---------- layout model ----------
+ 
+-    private static JSONArray defaults() {
++    private JSONArray defaults() {
++        if (kind != PAD) return controllerDefaults();
+         JSONArray a = new JSONArray();
+         try {
+             a.put(new JSONObject().put("t", "stick").put("x", 0.13).put("y", 0.74).put("s", 120).put("a", "wasd"));
+@@ -161,6 +219,31 @@ public class GamePadView extends FrameLayout {
+         return a;
+     }
+ 
++    /** Deck-style layout (fractions of the pad, landscape): bumpers and triggers on top, back buttons between them. */
++    private JSONArray controllerDefaults() {
++        boolean g = kind == CONTROLLER;
++        // type, label, gamepad action, keys action, x, y, size
++        Object[][] d = {
++                {"btn", "LB", "g:" + ControllerPacket.LB_FLAG, "k:81", .07, .08, 44}, {"btn", "LT", "g:-1", "m:3", .19, .08, 44},
++                {"btn", "L4", "k:160", "k:160", .31, .08, 40}, {"btn", "R4", "k:162", "k:162", .69, .08, 40},
++                {"btn", "RT", "g:-2", "m:1", .81, .08, 44}, {"btn", "RB", "g:" + ControllerPacket.RB_FLAG, "k:69", .93, .08, 44},
++                {"stick", "", "ls", "wasd", .10, .38, 90}, {"stick", "", "rs", "mouse", .90, .76, 90},
++                {"btn", "↑", "g:" + ControllerPacket.UP_FLAG, "k:38", .10, .66, 36}, {"btn", "↓", "g:" + ControllerPacket.DOWN_FLAG, "k:40", .10, .90, 36},
++                {"btn", "←", "g:" + ControllerPacket.LEFT_FLAG, "k:37", .04, .78, 36}, {"btn", "→", "g:" + ControllerPacket.RIGHT_FLAG, "k:39", .16, .78, 36},
++                {"pad", "", "tp", "mouse", .33, .68, 140}, {"pad", "", "mouse", "mouse", .67, .68, 140},
++                {"btn", "Y", "g:" + ControllerPacket.Y_FLAG, "k:70", .90, .22, 40}, {"btn", "A", "g:" + ControllerPacket.A_FLAG, "k:32", .90, .50, 40},
++                {"btn", "X", "g:" + ControllerPacket.X_FLAG, "k:82", .84, .36, 40}, {"btn", "B", "g:" + ControllerPacket.B_FLAG, "k:69", .96, .36, 40},
++                {"btn", "Back", "g:" + ControllerPacket.BACK_FLAG, "k:9", .43, .30, 34}, {"btn", "Start", "g:" + ControllerPacket.PLAY_FLAG, "k:27", .57, .30, 34},
++        };
++        JSONArray a = new JSONArray();
++        try {
++            for (Object[] o : d) {
++                a.put(new JSONObject().put("t", o[0]).put("l", o[1]).put("a", g ? o[2] : o[3]).put("x", o[4]).put("y", o[5]).put("s", o[6]));
++            }
++        } catch (Exception ignored) { }
++        return a;
++    }
++
+     private void load(JSONArray a) {
+         for (Ctl k : ctls) removeView(k.view);
+         ctls.clear();
+@@ -169,7 +252,7 @@ public class GamePadView extends FrameLayout {
+             if (o == null) continue;
+             Ctl k = new Ctl();
+             k.type = o.optString("t", "btn");
+-            k.action = o.optString("a", k.type.equals("stick") ? "wasd" : "k:32");
++            k.action = o.optString("a", k.type.equals("stick") ? "wasd" : k.type.equals("pad") ? "mouse" : "k:32");
+             k.label = o.optString("l", "");
+             k.toggle = o.optBoolean("m", false);
+             k.x = (float) o.optDouble("x", 0.5);
+@@ -188,11 +271,11 @@ public class GamePadView extends FrameLayout {
+                         .put("x", k.x).put("y", k.y).put("s", k.size).put("m", k.toggle));
+             }
+         } catch (Exception ignored) { }
+-        sp.edit().putString(PREF, a.toString()).apply();
++        sp.edit().putString(pref, a.toString()).apply();
+     }
+ 
+     private void attach(Ctl k) {
+-        k.view = k.type.equals("stick") ? new Stick(getContext(), k) : new Btn(getContext(), k);
++        k.view = k.type.equals("stick") ? new Stick(getContext(), k) : k.type.equals("pad") ? new Area(getContext(), k) : new Btn(getContext(), k);
+         int px = Sol.dp(getContext(), k.size);
+         addView(k.view, 0, new FrameLayout.LayoutParams(px, px, Gravity.TOP | Gravity.START)); // under the bars
+         ctls.add(k);
+@@ -221,6 +304,7 @@ public class GamePadView extends FrameLayout {
+     protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
+         requestApplyInsets();
++        listenGyro();
+     }
+ 
+     // ---------- editing ----------
+@@ -238,19 +322,19 @@ public class GamePadView extends FrameLayout {
+         selected = editing ? k : null;
+         for (Ctl c : ctls) c.view.setAlpha(selected == null || c == selected ? 1f : 0.55f);
+         inspector.setVisibility(selected != null ? VISIBLE : GONE);
+-        if (selected != null) actionChip.setText("Does: " + actionName(selected) + " ▾");
++        if (selected != null) actionChip.setText(getContext().getString(R.string.sol_pad_does, actionName(selected)));
+         modeChip.setVisibility(selected != null && selected.view instanceof Btn ? VISIBLE : GONE);
+-        if (selected != null) modeChip.setText(selected.toggle ? "Mode: Toggle" : "Mode: Hold");
++        if (selected != null) modeChip.setText(selected.toggle ? R.string.sol_pad_mode_toggle : R.string.sol_pad_mode_hold);
+     }
+ 
+     private void add(String type) {
+         Ctl k = new Ctl();
+         k.type = type;
+-        k.action = type.equals("stick") ? "mouse" : "m:1";
++        k.action = type.equals("stick") || type.equals("pad") ? "mouse" : "m:1";
+         k.label = "";
+         k.x = 0.5f;
+         k.y = 0.62f;
+-        k.size = type.equals("stick") ? 120 : 50;
++        k.size = type.equals("stick") ? 120 : type.equals("pad") ? 140 : 50;
+         attach(k);
+         save();
+         select(k);
+@@ -274,10 +358,10 @@ public class GamePadView extends FrameLayout {
+     private void pickAction() {
+         if (selected == null) return;
+         Ctl k = selected;
+-        String[][] list = k.type.equals("stick") ? STICK_ACTIONS : BUTTON_ACTIONS;
++        String[][] list = actions(k);
+         String[] names = new String[list.length];
+-        for (int i = 0; i < list.length; i++) names[i] = list[i][0];
+-        new AlertDialog.Builder(getContext()).setTitle(k.type.equals("stick") ? "Stick does" : "Button does")
++        for (int i = 0; i < list.length; i++) names[i] = tr(list[i][0]);
++        new AlertDialog.Builder(getContext()).setTitle(k.type.equals("stick") ? R.string.sol_pad_stick_does : k.type.equals("pad") ? R.string.sol_pad_pad_does : R.string.sol_pad_button_does)
+                 .setItems(names, (d, i) -> {
+                     k.action = list[i][1];
+                     k.view.invalidate();
+@@ -294,12 +378,12 @@ public class GamePadView extends FrameLayout {
+         in.setInputType(InputType.TYPE_CLASS_TEXT);
+         in.setText(k.label);
+         in.setHint(actionName(k));
+-        new AlertDialog.Builder(getContext()).setTitle("Label (empty = the action's name)").setView(in)
+-                .setPositiveButton("OK", (d, w) -> {
++        new AlertDialog.Builder(getContext()).setTitle(R.string.sol_pad_label_title).setView(in)
++                .setPositiveButton(R.string.sol_pad_ok, (d, w) -> {
+                     k.label = in.getText().toString().trim();
+                     ((Btn) k.view).relabel();
+                     save();
+-                }).setNegativeButton("Cancel", null).show();
++                }).setNegativeButton(R.string.sol_pad_cancel, null).show();
+     }
+ 
+     private void look(float by) {
+@@ -309,14 +393,64 @@ public class GamePadView extends FrameLayout {
+     }
+ 
+     private void updateLook() {
+-        lookChip.setText(String.format(java.util.Locale.US, "look %.2f", sp.getFloat(Viewport.LOOK_SPEED, 1.5f)));
++        lookChip.setText(getContext().getString(R.string.sol_pad_look, sp.getFloat(Viewport.LOOK_SPEED, 1.5f)));
++    }
++
++    private String[][] actions(Ctl k) {
++        if (k.type.equals("stick")) return kind == CONTROLLER ? GP_STICK_ACTIONS : STICK_ACTIONS;
++        if (k.type.equals("pad")) return kind == CONTROLLER ? GP_PAD_ACTIONS : PAD_ACTIONS;
++        if (kind != CONTROLLER) return BUTTON_ACTIONS;
++        String[][] all = new String[GP_ACTIONS.length + BUTTON_ACTIONS.length][];
++        System.arraycopy(GP_ACTIONS, 0, all, 0, GP_ACTIONS.length);
++        System.arraycopy(BUTTON_ACTIONS, 0, all, GP_ACTIONS.length, BUTTON_ACTIONS.length);
++        return all;
+     }
+ 
+-    private static String actionName(Ctl k) {
+-        for (String[] a : k.type.equals("stick") ? STICK_ACTIONS : BUTTON_ACTIONS) if (a[1].equals(k.action)) return a[0];
++    private String tr(String name) {
++        Integer r = NAMES.get(name);
++        return r == null ? name : getContext().getString(r);
++    }
++
++    private String actionName(Ctl k) {
++        for (String[] a : actions(k)) if (a[1].equals(k.action)) return tr(a[0]);
+         return k.action;
+     }
+ 
++    // ---------- gyro ----------
++
++    private void setGyro(boolean on) {
++        gyroOn = on;
++        sp.edit().putBoolean("pad_gyro", on).apply();
++        paintGyro();
++        listenGyro();
++        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
++    }
++
++    private void paintGyro() {
++        ((GradientDrawable) gyroChip.getBackground()).setColor(gyroOn ? 0xCCFFD54F : 0x99000000);
++        gyroChip.setTextColor(gyroOn ? 0xFF000000 : 0xFFDDDDDD);
++    }
++
++    private final SensorEventListener gyroListener = new SensorEventListener() {
++        @Override public void onSensorChanged(SensorEvent e) {
++            float x = e.values[0], y = e.values[1];
++            int rot = getDisplay() != null ? getDisplay().getRotation() : 0;
++            // device axes to screen axes (portrait to the way the phone is held)
++            if (rot == android.view.Surface.ROTATION_90) { float t = x; x = -y; y = t; }
++            else if (rot == android.view.Surface.ROTATION_270) { float t = x; x = y; y = -t; }
++            listener.gyro(x, y, e.values[2]);
++        }
++        @Override public void onAccuracyChanged(Sensor s, int a) { }
++    };
++
++    private void listenGyro() {
++        sensors.unregisterListener(gyroListener);
++        Sensor g = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
++        if (kind != PAD && gyroOn && g != null && isAttachedToWindow() && getVisibility() == VISIBLE) {
++            sensors.registerListener(gyroListener, g, SensorManager.SENSOR_DELAY_GAME);
++        }
++    }
++
+     /** In edit mode a control is dragged to move it; a tap selects it. Returns true while editing. */
+     private float ex, ey, emoved;
+ 
+@@ -389,6 +523,7 @@ public class GamePadView extends FrameLayout {
+     public void releaseAll() {
+         for (Ctl k : ctls) {
+             if (k.view instanceof Stick) ((Stick) k.view).reset();
++            else if (k.view instanceof Area) ((Area) k.view).reset();
+             else ((Btn) k.view).release();
+         }
+     }
+@@ -396,6 +531,7 @@ public class GamePadView extends FrameLayout {
+     @Override
+     protected void onDetachedFromWindow() {
+         super.onDetachedFromWindow();
++        sensors.unregisterListener(gyroListener);
+         releaseAll();
+     }
+ 
+@@ -403,6 +539,7 @@ public class GamePadView extends FrameLayout {
+     protected void onVisibilityChanged(View changed, int visibility) {
+         super.onVisibilityChanged(changed, visibility);
+         if (visibility != VISIBLE) { releaseAll(); if (editing) setEditing(false); }
++        if (changed == this) listenGyro();
+     }
+ 
+     private void press(String action, boolean down) {
+@@ -412,6 +549,9 @@ public class GamePadView extends FrameLayout {
+                 case 'k': listener.key((short) v, down); break;
+                 case 'm': listener.mouseButton((byte) v, down); break;
+                 case 'w': if (down) listener.scroll(v); break;
++                case 'g':
++                    if (v == -1 || v == -2) listener.gpTrigger(v == -2, down); else listener.gpButton(v, down);
++                    break;
+                 default: break;
+             }
+         } catch (Exception ignored) { }
+@@ -500,12 +640,16 @@ public class GamePadView extends FrameLayout {
+             ny = (e.getY(i) - r) / r;
+             float len = (float) Math.hypot(nx, ny);
+             if (len > 1) { nx /= len; ny /= len; len = 1; }
++            if (k.action.equals("ls") || k.action.equals("rs")) {
++                float m = len < DEAD ? 0 : (len - DEAD) / (1 - DEAD) / len;
++                listener.gpStick(k.action.equals("rs"), nx * m, -ny * m);
++            }
+             int s = len < DEAD ? -1 : ((int) Math.round(Math.atan2(ny, nx) / (Math.PI / 4)) % 8 + 8) % 8;
+             if (s != sector) {
+                 sector = s;
+                 if (s >= 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+             }
+-            if (!k.action.equals("mouse")) {
++            if (!k.action.equals("mouse") && !k.action.equals("ls") && !k.action.equals("rs")) {
+                 // sector 0 = right, then clockwise (y points down): 2 = down, 4 = left, 6 = up
+                 set(s == 5 || s == 6 || s == 7, s == 3 || s == 4 || s == 5, s == 1 || s == 2 || s == 3, s == 7 || s == 0 || s == 1);
+             }
+@@ -517,6 +661,7 @@ public class GamePadView extends FrameLayout {
+             nx = ny = fx = fy = 0;
+             sector = -1;
+             h.removeCallbacks(mouse);
++            if (k.action.equals("ls") || k.action.equals("rs")) listener.gpStick(k.action.equals("rs"), 0, 0);
+             set(false, false, false, false);
+             invalidate();
+         }
+@@ -531,6 +676,97 @@ public class GamePadView extends FrameLayout {
+         }
+     }
+ 
++    /** A touch area: moves the mouse, or is the controller's touchpad (a tap clicks it). */
++    private class Area extends View {
++        private final Ctl k;
++        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private int id = -1;
++        private float lx, ly, fx, fy, moved;
++        private long t0;
++
++        Area(Context c, Ctl k) {
++            super(c);
++            this.k = k;
++        }
++
++        @Override
++        protected void onDraw(Canvas cv) {
++            float r = Sol.dp(getContext(), 12), s = Sol.dp(getContext(), 1);
++            p.setStyle(Paint.Style.FILL);
++            p.setColor(id >= 0 ? 0x40FFFFFF : 0x40000000);
++            cv.drawRoundRect(s, s, getWidth() - s, getHeight() - s, r, r, p);
++            p.setStyle(Paint.Style.STROKE);
++            p.setStrokeWidth(s * 2);
++            p.setColor(editing ? 0x99FFD54F : 0x59FFFFFF);
++            cv.drawRoundRect(s, s, getWidth() - s, getHeight() - s, r, r, p);
++            if (editing) {
++                p.setStyle(Paint.Style.FILL);
++                p.setColor(0xCCFFFFFF);
++                p.setTextAlign(Paint.Align.CENTER);
++                p.setTextSize(Sol.dp(getContext(), 10));
++                cv.drawText(actionName(k), getWidth() / 2f, getHeight() / 2f, p);
++            }
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent e) {
++            if (editTouch(k, e)) return true;
++            boolean tp = k.action.equals("tp");
++            switch (e.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    id = e.getPointerId(0);
++                    lx = e.getX(); ly = e.getY(); fx = fy = moved = 0;
++                    t0 = e.getEventTime();
++                    if (tp) listener.gpTouch(0, e.getX() / getWidth(), e.getY() / getHeight());
++                    invalidate();
++                    break;
++                case MotionEvent.ACTION_MOVE: {
++                    int i = e.findPointerIndex(id);
++                    if (i < 0) break;
++                    float dx = e.getX(i) - lx, dy = e.getY(i) - ly;
++                    lx = e.getX(i); ly = e.getY(i);
++                    moved += Math.abs(dx) + Math.abs(dy);
++                    if (tp) {
++                        listener.gpTouch(1, Math.max(0, Math.min(1, lx / getWidth())), Math.max(0, Math.min(1, ly / getHeight())));
++                    } else {
++                        float sens = sp.getFloat(Viewport.LOOK_SPEED, 1.5f) / 1.5f * 1.4f;
++                        fx += dx * sens; fy += dy * sens;
++                        short mx = (short) fx, my = (short) fy;
++                        fx -= mx; fy -= my;
++                        if (mx != 0 || my != 0) listener.mouseMove(mx, my);
++                    }
++                    break;
++                }
++                case MotionEvent.ACTION_UP:
++                case MotionEvent.ACTION_CANCEL: {
++                    boolean tap = e.getActionMasked() == MotionEvent.ACTION_UP && moved < Sol.dp(getContext(), 8) && e.getEventTime() - t0 < 250;
++                    id = -1;
++                    if (tp) listener.gpTouch(2, lx / getWidth(), ly / getHeight());
++                    if (tap) {
++                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
++                        if (tp) {
++                            listener.gpButton(ControllerPacket.TOUCHPAD_FLAG, true);
++                            postDelayed(() -> listener.gpButton(ControllerPacket.TOUCHPAD_FLAG, false), 60);
++                        } else {
++                            listener.mouseButton((byte) 1, true);
++                            postDelayed(() -> listener.mouseButton((byte) 1, false), 40);
++                        }
++                    }
++                    invalidate();
++                    break;
++                }
++                default: break;
++            }
++            return true;
++        }
++
++        void reset() {
++            if (id >= 0 && k.action.equals("tp")) listener.gpTouch(2, lx / getWidth(), ly / getHeight());
++            id = -1;
++            invalidate();
++        }
++    }
++
+     private class Btn extends TextView {
+         private final Ctl k;
+         private String downAction; // what was pressed, so a re-map mid-press still lets go of it
+diff --git a/app/src/main/java/com/solinear/stream/HostFiles.java b/app/src/main/java/com/solinear/stream/HostFiles.java
+index 0d7a3177..e52dac90 100644
+--- a/app/src/main/java/com/solinear/stream/HostFiles.java
++++ b/app/src/main/java/com/solinear/stream/HostFiles.java
+@@ -1,12 +1,14 @@
+ package com.solinear.stream;
+ 
+ import android.content.ContentResolver;
++import android.content.Context;
+ import android.database.Cursor;
+ import android.net.Uri;
+ import android.os.Build;
+ import android.provider.OpenableColumns;
+ import android.util.Base64;
+ 
++import com.limelight.R;
+ import com.solinear.SolinearNet;
+ 
+ import org.json.JSONObject;
+@@ -24,7 +26,8 @@ public final class HostFiles {
+     private HostFiles() {}
+ 
+     /** Blocks; run on a worker thread. Returns null on success, else an error message. */
+-    public static String send(ContentResolver cr, List<Uri> files, String hostIp, Progress progress) {
++    public static String send(Context ctx, List<Uri> files, String hostIp, Progress progress) {
++        ContentResolver cr = ctx.getContentResolver();
+         long total = 0, done = 0;
+         for (Uri u : files) total += Math.max(0, size(cr, u));
+         byte[] buf = new byte[CHUNK];
+@@ -33,7 +36,7 @@ public final class HostFiles {
+             String name = name(cr, u);
+             String id = UUID.randomUUID().toString().replace("-", "");
+             try (InputStream in = cr.openInputStream(u)) {
+-                if (in == null) return name + ": can't open";
++                if (in == null) return name + ": " + ctx.getString(R.string.sol_hf_cant_open);
+                 long offset = 0;
+                 while (true) {
+                     int n = 0, r;
+@@ -43,7 +46,7 @@ public final class HostFiles {
+                             .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)).put("last", last);
+                     if (last && i + 1 == files.size()) b.put("from", Build.MODEL).put("batch_done", files.size());
+                     SolinearNet.Result res = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/file/put", b, 60000);
+-                    if (!res.ok()) return name + ": " + res.json.optString("error", "failed (" + res.code + ")");
++                    if (!res.ok()) return name + ": " + res.json.optString("error", ctx.getString(R.string.sol_hf_failed, res.code));
+                     offset += n;
+                     done += n;
+                     progress.update(done, total);
+diff --git a/app/src/main/java/com/solinear/stream/KeyBarView.java b/app/src/main/java/com/solinear/stream/KeyBarView.java
+index c3eaef75..2fde8150 100644
+--- a/app/src/main/java/com/solinear/stream/KeyBarView.java
++++ b/app/src/main/java/com/solinear/stream/KeyBarView.java
+@@ -29,6 +29,7 @@ import android.widget.LinearLayout;
+ import android.widget.TextView;
+ import android.widget.Toast;
+ 
++import com.limelight.R;
+ import com.solinear.ui.Sol;
+ 
+ import java.util.ArrayList;
+@@ -213,7 +214,7 @@ public class KeyBarView extends LinearLayout {
+         bg.setColor(0xE60F0F0F); // rgba(15,15,15,.9)
+         bg.setStroke(Math.max(1, Sol.dp(c, 1)), 0xFF333333);
+         v.setBackground(bg);
+-        v.setContentDescription("Keyboard");
++        v.setContentDescription(c.getString(R.string.sol_sc_keyboard));
+         v.setOnClickListener(x -> onClick.run());
+         v.setLayoutParams(new FrameLayout.LayoutParams(Sol.dp(c, 50), Sol.dp(c, 50)));
+         return v;
+@@ -485,8 +486,8 @@ public class KeyBarView extends LinearLayout {
+ 
+     private void buildBar() {
+         bar.removeAllViews();
+-        customKey = key("Custom", K_TOGGLE, 1.4f, () -> togglePage(CUSTOM), 10);
+-        shortcutKey = key("Shortcut", K_TOGGLE, 1.4f, () -> togglePage(SHORTCUT), 10);
++        customKey = key(getContext().getString(R.string.sol_sc_custom), K_TOGGLE, 1.4f, () -> togglePage(CUSTOM), 10);
++        shortcutKey = key(getContext().getString(R.string.sol_kb_shortcut), K_TOGGLE, 1.4f, () -> togglePage(SHORTCUT), 10);
+         bar.addView(customKey);
+         bar.addView(shortcutKey);
+         for (int j = 0; j < 4; j++) {
+@@ -510,7 +511,7 @@ public class KeyBarView extends LinearLayout {
+         moreKey = key("•••", K_TOGGLE, 1, () -> togglePage(MORE), 11);
+         bar.addView(moreKey);
+         Key x = key("✕", K_PLAIN, 1, this::close, 11);
+-        x.setContentDescription("Close");
++        x.setContentDescription(getContext().getString(R.string.sol_kb_close));
+         bar.addView(x);
+         paintBar();
+     }
+@@ -560,11 +561,11 @@ public class KeyBarView extends LinearLayout {
+                 r.addView(blank(span));
+             } else if (label.equals("⌨")) {
+                 Key k = key(label, K_PLAIN, span, this::toPhone, 12);
+-                k.setContentDescription("Phone keyboard");
++                k.setContentDescription(getContext().getString(R.string.sol_kb_phone));
+                 r.addView(k);
+             } else if (label.equals(LANG)) {
+                 Key k = key(label, K_PLAIN, span, () -> sendCombo(mac ? "ctrl+space" : "win+space"), 11);
+-                k.setContentDescription("Switch input language");
++                k.setContentDescription(getContext().getString(R.string.sol_pad_lang));
+                 r.addView(k);
+             } else {
+                 int vk = vkOf(label);
+@@ -591,7 +592,7 @@ public class KeyBarView extends LinearLayout {
+             Key k;
+             if (i == items.length) {
+                 k = key("+", K_PLAIN, 1, this::addCustomDialog, 12);
+-                k.setContentDescription("Add custom shortcut");
++                k.setContentDescription(getContext().getString(R.string.sol_kb_add_custom));
+             } else {
+                 String[] lc = items[i].split("[|]"); // "label|combo", or the combo itself
+                 String c = lc[lc.length - 1], item = items[i];
+@@ -615,12 +616,12 @@ public class KeyBarView extends LinearLayout {
+         EditText et = new EditText(getContext());
+         et.setHint(mac ? "cmd+shift+s" : "ctrl+shift+s");
+         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+-        new AlertDialog.Builder(getContext()).setTitle("Custom shortcut").setView(et)
++        new AlertDialog.Builder(getContext()).setTitle(R.string.sol_kb_custom_title).setView(et)
+                 .setNegativeButton(android.R.string.cancel, null)
+                 .setPositiveButton(android.R.string.ok, (d, w) -> {
+                     String s = et.getText().toString().trim().toLowerCase(Locale.ROOT).replace(" ", "");
+                     if (parseCombo(s) == null) {
+-                        Toast.makeText(getContext(), "Not understood: " + s, Toast.LENGTH_SHORT).show();
++                        Toast.makeText(getContext(), getContext().getString(R.string.sol_kb_not_understood, s), Toast.LENGTH_SHORT).show();
+                         return;
+                     }
+                     prefs.edit().putString("custom_combos", prefs.getString("custom_combos", "") + s + "\n").apply();
+diff --git a/app/src/main/java/com/solinear/stream/Screenshot.java b/app/src/main/java/com/solinear/stream/Screenshot.java
+index 6ac8a0c3..1af4dd3b 100644
+--- a/app/src/main/java/com/solinear/stream/Screenshot.java
++++ b/app/src/main/java/com/solinear/stream/Screenshot.java
+@@ -26,14 +26,14 @@ public final class Screenshot {
+ 
+     /** done gets a short message for a toast, on a background thread. */
+     public static void take(Context ctx, SurfaceView view, Consumer<String> done) {
+-        if (view.getWidth() == 0 || view.getHeight() == 0) { done.accept("No picture yet"); return; }
++        if (view.getWidth() == 0 || view.getHeight() == 0) { done.accept(ctx.getString(com.limelight.R.string.sol_ss_no_picture)); return; }
+         Bitmap bmp = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+         HandlerThread t = new HandlerThread("screenshot");
+         t.start();
+         PixelCopy.request(view, bmp, result -> {
+             try {
+-                if (result != PixelCopy.SUCCESS) { done.accept("Screenshot failed"); return; }
+-                done.accept(save(ctx, bmp) ? "Screenshot saved to Photos" : "Screenshot failed");
++                if (result != PixelCopy.SUCCESS) { done.accept(ctx.getString(com.limelight.R.string.sol_ss_failed)); return; }
++                done.accept(ctx.getString(save(ctx, bmp) ? com.limelight.R.string.sol_ss_saved : com.limelight.R.string.sol_ss_failed));
+             } finally {
+                 bmp.recycle();
+                 t.quitSafely();
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index b4b2c103..ae15c3b6 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -30,9 +30,11 @@ import android.widget.TextView;
+ import android.widget.Toast;
+ 
+ import com.limelight.Game;
++import com.limelight.R;
+ import com.limelight.binding.audio.AndroidAudioRenderer;
+ import com.limelight.nvstream.NvConnection;
+ import com.limelight.binding.video.MediaCodecDecoderRenderer;
++import com.limelight.nvstream.input.ControllerPacket;
+ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
+ import com.limelight.preferences.PreferenceConfiguration;
+@@ -50,7 +52,7 @@ import java.util.function.Consumer;
+ /** Solinear's in-stream controls: ring mouse + view (Viewport), the keyboard button, game pad and the menu sheet. */
+ public class StreamControls {
+     private static final int PICK_FILES = 0x501;
+-    private static final String[] ROT = {"auto", "upright", "sideways"};
++    private static final int[] ROT = {R.string.sol_sc_rot_auto, R.string.sol_sc_rot_upright, R.string.sol_sc_rot_sideways};
+ 
+     private final Game game;
+     private final FrameLayout root;
+@@ -62,7 +64,10 @@ public class StreamControls {
+     private final Viewport vp;
+     private final KeyBarView keyBar;
+     private final View kbFab, menuFab;
+-    private final GamePadView pad;
++    private final GamePadView pad, ctl; // ctl: the Deck-style controller, sent as a real (DualShock) controller
++    private int gpFlags, gpLt, gpRt;
++    private short lsx, lsy, rsx, rsy;
++    private boolean gpArrived;
+     private final FrameLayout scrim;
+     private final LinearLayout panel;
+     private int mods;
+@@ -89,7 +94,7 @@ public class StreamControls {
+         AndroidAudioRenderer.muted = false;
+         clip = new HostClipboard(game, hostIp);
+ 
+-        pad = new GamePadView(game, new GamePadView.Listener() {
++        GamePadView.Listener base = new GamePadView.Listener() {
+             public void key(short vk, boolean down) { sendKey(vk, down); }
+             public void mouseButton(byte b, boolean down) { if (down) conn.sendMouseButtonDown(b); else conn.sendMouseButtonUp(b); }
+             public void scroll(int notches) { conn.sendMouseHighResScroll((short) (notches * 120)); }
+@@ -97,11 +102,39 @@ public class StreamControls {
+             public void freeFinger(int phase, float x, float y, long time) { vp.padFinger(phase, x, y, time); }
+             public void close() { pad.setVisibility(View.GONE); }
+             public void language() { switchLanguage(); }
+-        });
++        };
++        pad = new GamePadView(game, base);
+         pad.setVisibility(View.GONE);
+         root.addView(pad, new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.BOTTOM));
+ 
++        ctl = new GamePadView(game, new GamePadView.Listener() {
++            public void key(short vk, boolean down) { base.key(vk, down); }
++            public void mouseButton(byte b, boolean down) { base.mouseButton(b, down); }
++            public void scroll(int notches) { base.scroll(notches); }
++            public void mouseMove(short dx, short dy) { base.mouseMove(dx, dy); }
++            public void freeFinger(int phase, float x, float y, long time) { base.freeFinger(phase, x, y, time); }
++            public void close() { ctl.setVisibility(View.GONE); }
++            public void language() { base.language(); }
++            public void gpButton(int flag, boolean down) { gpFlags = down ? gpFlags | flag : gpFlags & ~flag; sendPad(); }
++            public void gpTrigger(boolean right, boolean down) { if (right) gpRt = down ? 255 : 0; else gpLt = down ? 255 : 0; sendPad(); }
++            public void gpStick(boolean right, float x, float y) {
++                short sx = (short) Math.round(x * 32767), sy = (short) Math.round(y * 32767);
++                if (right) { rsx = sx; rsy = sy; } else { lsx = sx; lsy = sy; }
++                sendPad();
++            }
++            public void gpTouch(int phase, float x, float y) { // left pad: the DualShock touchpad
++                conn.sendControllerTouchEvent((byte) 0, phase == 0 ? MoonBridge.LI_TOUCH_EVENT_DOWN : phase == 1 ? MoonBridge.LI_TOUCH_EVENT_MOVE
++                        : MoonBridge.LI_TOUCH_EVENT_UP, 0, x, y, 1f);
++            }
++            public void gyro(float x, float y, float z) {
++                conn.sendControllerMotionEvent((byte) 0, MoonBridge.LI_MOTION_TYPE_GYRO, (float) Math.toDegrees(x), (float) Math.toDegrees(y), (float) Math.toDegrees(z));
++            }
++        }, GamePadView.CONTROLLER);
++        ctl.setVisibility(View.GONE);
++        root.addView(ctl, new FrameLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.BOTTOM));
++
+         keyBar = new KeyBarView(game, new KeyBarView.Listener() {
+             public void key(short vk, boolean down) { sendKey(vk, down); }
+             public void text(String s) { conn.sendUtf8Text(s); }
+@@ -129,7 +162,7 @@ public class StreamControls {
+         mbg.setColor(0xE60F0F0F);
+         mbg.setStroke(Math.max(1, dp(1)), 0xFF333333);
+         m.setBackground(mbg);
+-        m.setContentDescription("Menu");
++        m.setContentDescription(s(R.string.sol_sc_menu));
+         m.setOnClickListener(v -> openSheet());
+         menuFab = m;
+         FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM | Gravity.END);
+@@ -177,6 +210,24 @@ public class StreamControls {
+     public void onPause() { clip.stop(); }
+ 
+     /** Win+Space on Windows, Ctrl+Space on a Mac. shortcut: no list of the host's installed languages yet. */
++    private void sendPad() {
++        conn.sendControllerInput((short) 0, (short) 1, gpFlags, (byte) gpLt, (byte) gpRt, lsx, lsy, rsx, rsy);
++    }
++
++    /** Announces player 1 as a DualShock (touchpad, gyro, analog triggers) the first time, then shows the controller. */
++    private void openController() {
++        if (!gpArrived) {
++            gpArrived = true;
++            int buttons = ControllerPacket.A_FLAG | ControllerPacket.B_FLAG | ControllerPacket.X_FLAG | ControllerPacket.Y_FLAG
++                    | ControllerPacket.UP_FLAG | ControllerPacket.DOWN_FLAG | ControllerPacket.LEFT_FLAG | ControllerPacket.RIGHT_FLAG
++                    | ControllerPacket.LB_FLAG | ControllerPacket.RB_FLAG | ControllerPacket.PLAY_FLAG | ControllerPacket.BACK_FLAG
++                    | ControllerPacket.LS_CLK_FLAG | ControllerPacket.RS_CLK_FLAG | ControllerPacket.SPECIAL_BUTTON_FLAG | ControllerPacket.TOUCHPAD_FLAG;
++            conn.sendControllerArrivalEvent((byte) 0, (short) 1, MoonBridge.LI_CTYPE_PS, buttons,
++                    (short) (MoonBridge.LI_CCAP_ANALOG_TRIGGERS | MoonBridge.LI_CCAP_TOUCHPAD | MoonBridge.LI_CCAP_GYRO));
++        }
++        ctl.setVisibility(View.VISIBLE);
++    }
++
+     private void switchLanguage() {
+         if (mac) combo(0xA2, 0x20); else combo(0x5B, 0x20);
+     }
+@@ -188,6 +239,7 @@ public class StreamControls {
+         if (scrim.getVisibility() == View.VISIBLE) { closeSheet(); return true; }
+         if (keyBar.isOpen()) { keyBar.close(); return true; }
+         if (pad.getVisibility() == View.VISIBLE) { pad.releaseAll(); pad.setVisibility(View.GONE); return true; }
++        if (ctl.getVisibility() == View.VISIBLE) { ctl.releaseAll(); ctl.setVisibility(View.GONE); return true; }
+         openSheet(); // nothing open: Back opens the menu (Quit lives there)
+         return true;
+     }
+@@ -201,14 +253,14 @@ public class StreamControls {
+             files.add(data.getData());
+         }
+         if (files.isEmpty()) return;
+-        toast("Sending " + files.size() + (files.size() == 1 ? " file…" : " files…"));
++        toast(files.size() == 1 ? s(R.string.sol_sc_sending_1) : s(R.string.sol_sc_sending_n, files.size()));
+         new Thread(() -> {
+             long[] shown = {0};
+-            String err = HostFiles.send(game.getContentResolver(), files, hostIp, (done, total) -> {
++            String err = HostFiles.send(game, files, hostIp, (done, total) -> {
+                 long pct = total > 0 ? done * 100 / total : 0;
+-                if (pct < 100 && pct / 25 > shown[0] / 25) { shown[0] = pct; toast("Sending… " + pct + "%"); }
++                if (pct < 100 && pct / 25 > shown[0] / 25) { shown[0] = pct; toast(s(R.string.sol_sc_sending_pct, (int) pct)); }
+             });
+-            toast(err == null ? "Sent to the host's Files folder" : "Send failed: " + err);
++            toast(err == null ? s(R.string.sol_sc_sent) : s(R.string.sol_sc_send_failed, err));
+         }).start();
+     }
+ 
+@@ -265,102 +317,103 @@ public class StreamControls {
+         grabHit.setPadding(dp(30), dp(12), dp(30), dp(12));
+         grabHit.addView(grab, new FrameLayout.LayoutParams(dp(40), dp(4)));
+         grabHit.setOnClickListener(v -> closeSheet());
+-        grabHit.setContentDescription("Close the menu");
++        grabHit.setContentDescription(s(R.string.sol_sc_close_menu));
+         head.addView(grabHit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+-        TextView x = Sol.text(game, "✕ CLOSE", 11, Sol.MUTED, false);
++        TextView x = Sol.text(game, s(R.string.sol_sc_close), 11, Sol.MUTED, false);
+         x.setPadding(dp(9), dp(5), dp(9), dp(5));
+         x.setBackground(Sol.pressable(game, 0, Sol.PRESSED, Sol.LINE));
+         x.setOnClickListener(v -> closeSheet());
+         head.addView(x, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+         panel.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+ 
+-        pathLine = Sol.text(game, "Checking the connection…", 13, Sol.TEXT, true);
++        pathLine = Sol.text(game, s(R.string.sol_sc_checking), 13, Sol.TEXT, true);
+         pathLine.setPadding(0, dp(2), 0, dp(4));
+         panel.addView(pathLine);
+-        TextView why = Sol.text(game, "Why is it laggy?  ›", 12, 0xFFDDDDDD, false);
++        TextView why = Sol.text(game, s(R.string.sol_sc_why) + "  ›", 12, 0xFFDDDDDD, false);
+         why.setPadding(dp(10), dp(9), dp(10), dp(9));
+         why.setBackground(Sol.pressable(game, 0, Sol.PRESSED, 0xFF333333));
+-        why.setOnClickListener(v -> new AlertDialog.Builder(game).setTitle("Why is it laggy?").setMessage(whyLaggy())
++        why.setOnClickListener(v -> new AlertDialog.Builder(game).setTitle(R.string.sol_sc_why).setMessage(whyLaggy())
+                 .setPositiveButton(android.R.string.ok, null).show());
+         panel.addView(why);
+ 
+         List<View> acts = new ArrayList<>();
+-        acts.add(tile("✕", "Quit", true, () -> game.finish()));
+-        acts.add(tile("⇄", "Screen", false, closing(this::pickScreen)));
+-        acts.add(tile("●", "Record", false, () -> toast("Recording isn't available yet")));
+-        acts.add(tile("▢", "Screenshot", false, closing(() ->
++        acts.add(tile("✕", s(R.string.sol_sc_quit), true, () -> game.finish()));
++        acts.add(tile("⇄", s(R.string.sol_sc_screen), false, closing(this::pickScreen)));
++        acts.add(tile("●", s(R.string.sol_sc_record), false, () -> toast(s(R.string.sol_sc_no_record))));
++        acts.add(tile("▢", s(R.string.sol_sc_screenshot), false, closing(() ->
+                 ui.postDelayed(() -> Screenshot.take(game, game.getStreamView(), this::toast), 300))));
+-        View sound = tile("♪", "Sound on", false, null);
++        View sound = tile("♪", s(R.string.sol_sc_sound_on), false, null);
+         sound.setOnClickListener(v -> {
+             AndroidAudioRenderer.muted = !AndroidAudioRenderer.muted;
+-            label(v).setText(AndroidAudioRenderer.muted ? "SOUND OFF" : "SOUND ON");
++            label(v).setText(s(AndroidAudioRenderer.muted ? R.string.sol_sc_sound_off : R.string.sol_sc_sound_on).toUpperCase());
+         });
+         acts.add(sound);
+-        acts.add(tile("▭", "Desktop", false, closing(() -> { if (mac) combo(0x7A); else combo(0x5B, 0x44); }))); // F11 / Win+D
+-        acts.add(tile("⊡", "Lock", false, closing(() -> hostAction("lock"))));
+-        View rot = tile("⟳", "Rotate: " + ROT[sp.getInt("rotation", 0) % 3], false, null);
++        acts.add(tile("▭", s(R.string.sol_sc_desktop), false, closing(() -> { if (mac) combo(0x7A); else combo(0x5B, 0x44); }))); // F11 / Win+D
++        acts.add(tile("⊡", s(R.string.sol_sc_lock), false, closing(() -> hostAction("lock"))));
++        View rot = tile("⟳", s(R.string.sol_sc_rotate, s(ROT[sp.getInt("rotation", 0) % 3])), false, null);
+         rot.setOnClickListener(v -> {
+             int r = (sp.getInt("rotation", 0) + 1) % 3;
+             vp.setRotation(r);
+-            label(v).setText(("Rotate: " + ROT[r]).toUpperCase());
++            label(v).setText(s(R.string.sol_sc_rotate, s(ROT[r])).toUpperCase());
+         });
+         acts.add(rot);
+-        acts.add(tile("⏻", "Shut down", true, () -> confirm("Shut down the host?", "shutdown")));
+-        acts.add(tile("↻", "Restart", true, () -> confirm("Restart the host?", "restart")));
+-        acts.add(tile("⚙", "Settings", false, closing(() -> hostAction("control"))));
+-        acts.add(tile("▤", "Task Mgr", false, closing(() -> hostAction("taskmgr"))));
+-        acts.add(tile("▦", "Files", false, closing(() -> hostAction("explorer"))));
+-        acts.add(tile("⇪", "Send files", false, closing(this::pickFiles)));
+-        if (mac) acts.add(tile("⌘", "Force quit", false, closing(() -> combo(0xA4, 0x5B, 0x1B)))); // ⌥⌘Esc
++        acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_sc_confirm_shutdown), "shutdown")));
++        acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_sc_confirm_restart), "restart")));
++        acts.add(tile("⚙", s(R.string.sol_settings), false, closing(() -> hostAction("control"))));
++        acts.add(tile("▤", s(R.string.sol_sc_task_mgr), false, closing(() -> hostAction("taskmgr"))));
++        acts.add(tile("▦", s(R.string.sol_sc_files), false, closing(() -> hostAction("explorer"))));
++        acts.add(tile("⇪", s(R.string.sol_sc_send_files), false, closing(this::pickFiles)));
++        if (mac) acts.add(tile("⌘", s(R.string.sol_sc_force_quit), false, closing(() -> combo(0xA4, 0x5B, 0x1B)))); // ⌥⌘Esc
+         else acts.add(tile("⌘", "C+A+Del", false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
+         panel.addView(grid(acts));
+ 
+-        panel.addView(section("Mouse"));
+-        panel.addView(Sol.segmented(game, new String[]{"Cursor", "Touch"},
++        panel.addView(section(s(R.string.sol_sc_mouse)));
++        panel.addView(Sol.segmented(game, new String[]{s(R.string.sol_sc_cursor), s(R.string.sol_sc_touch)},
+                 sp.getString("touch_mode", "cursor").equals("cursor") ? 0 : 1, i -> {
+                     sp.edit().putString("touch_mode", i == 0 ? "cursor" : "touch").apply();
+                     vp.setTouchMode(i == 1);
+                 }));
+-        panel.addView(toggle("Virtual mouse", null, sp.getBoolean("vmouse_on", true), vp::setMouseEnabled));
+-        panel.addView(toggle("Gaming mode", "mouse captured for 3D games; drag = look around (no click), tap = click", false, vp::setGaming));
++        panel.addView(toggle(s(R.string.sol_sc_vmouse), null, sp.getBoolean("vmouse_on", true), vp::setMouseEnabled));
++        panel.addView(toggle(s(R.string.sol_sc_gaming), s(R.string.sol_sc_gaming_hint), false, vp::setGaming));
+         float[] speeds = {0.75f, 1.5f, 2.5f, 4f};
+         float cur = sp.getFloat(Viewport.LOOK_SPEED, 1.5f);
+         int si = 0;
+         for (int i = 1; i < speeds.length; i++) if (Math.abs(speeds[i] - cur) < Math.abs(speeds[si] - cur)) si = i;
+-        panel.addView(section("Drag speed (gaming mode, mouse stick)"));
+-        panel.addView(Sol.segmented(game, new String[]{"Slow", "Normal", "Fast", "Very fast"}, si,
++        panel.addView(section(s(R.string.sol_sc_drag_speed)));
++        panel.addView(Sol.segmented(game, new String[]{s(R.string.sol_sc_slow), s(R.string.sol_sc_normal), s(R.string.sol_sc_fast), s(R.string.sol_sc_very_fast)}, si,
+                 i -> sp.edit().putFloat(Viewport.LOOK_SPEED, speeds[i]).apply()));
+-        panel.addView(toggle("Lock zoom and position", "no accidental pinch or pan", false, vp::setViewLocked));
++        panel.addView(toggle(s(R.string.sol_sc_lock_view), s(R.string.sol_sc_lock_view_hint), false, vp::setViewLocked));
+ 
+-        panel.addView(section("Keyboard"));
++        panel.addView(section(s(R.string.sol_sc_keyboard)));
+         panel.addView(grid(Arrays.asList(
+-                tile("⌨", "Keyboard", false, this::openKeyboard),
+-                tile("✎", "Custom", false, () -> { openKeyboard(); keyBar.openCustom(); }),
+-                tile("✚", "Game pad", false, closing(() -> pad.setVisibility(View.VISIBLE))))));
+-        panel.addView(toggle("Phone autocorrect", "suggestions and swipe; sends finished words", sp.getBoolean("autocorrect", false), on -> {
++                tile("⌨", s(R.string.sol_sc_keyboard), false, this::openKeyboard),
++                tile("✎", s(R.string.sol_sc_custom), false, () -> { openKeyboard(); keyBar.openCustom(); }),
++                tile("✚", s(R.string.sol_sc_game_pad), false, closing(() -> pad.setVisibility(View.VISIBLE))),
++                tile("◎", s(R.string.sol_sc_controller), false, closing(this::openController)))));
++        panel.addView(toggle(s(R.string.sol_sc_autocorrect), s(R.string.sol_sc_autocorrect_hint), sp.getBoolean("autocorrect", false), on -> {
+             sp.edit().putBoolean("autocorrect", on).apply();
+             keyBar.restartIme();
+         }));
+ 
+-        panel.addView(section("Picture"));
+-        panel.addView(Sol.segmented(game, new String[]{"Smooth", "Auto", "Sharp"},
++        panel.addView(section(s(R.string.sol_sc_picture)));
++        panel.addView(Sol.segmented(game, new String[]{s(R.string.sol_sc_smooth), s(R.string.sol_sc_auto), s(R.string.sol_sc_sharp)},
+                 sp.getInt("quality", 1), i -> applyStream(i, null, null)));
+         String[] resValues = {matchPhone(), "1920x1080", "2560x1440", "3840x2160"};
+         int ri = Arrays.asList(resValues).indexOf(moon.getString("list_resolution", "1920x1080"));
+-        panel.addView(spaced(Sol.segmented(game, new String[]{"Phone", "1080p", "1440p", "4K"}, ri,
++        panel.addView(spaced(Sol.segmented(game, new String[]{s(R.string.sol_sc_phone), "1080p", "1440p", "4K"}, ri,
+                 i -> applyStream(sp.getInt("quality", 1), resValues[i], null))));
+         String[] fps = {"30", "60", "120"};
+         panel.addView(spaced(Sol.segmented(game, new String[]{"30 fps", "60 fps", "120 fps"},
+                 Arrays.asList(fps).indexOf(moon.getString("list_fps", "60")),
+                 i -> applyStream(sp.getInt("quality", 1), null, fps[i]))));
+-        panel.addView(toggle("Show stream stats", null, moon.getBoolean("checkbox_enable_perf_overlay", false), on -> {
++        panel.addView(toggle(s(R.string.sol_sc_stats), null, moon.getBoolean("checkbox_enable_perf_overlay", false), on -> {
+             moon.edit().putBoolean("checkbox_enable_perf_overlay", on).apply();
+             game.setPerfOverlay(on);
+         }));
+-        panel.addView(stubToggle("Hide the host's wallpaper", "faster on slow networks"));
++        panel.addView(stubToggle(s(R.string.sol_sc_wallpaper), s(R.string.sol_sc_wallpaper_hint)));
+ 
+-        panel.addView(section("Privacy"));
+-        panel.addView(stubToggle("Black out the host's screen", "people at the host see nothing"));
++        panel.addView(section(s(R.string.sol_sc_privacy)));
++        panel.addView(stubToggle(s(R.string.sol_sc_blackout), s(R.string.sol_sc_blackout_hint)));
+     }
+ 
+     /** Top of the menu: Direct or Relayed (through where) and the round trip, from the helper's /ping. */
+@@ -372,8 +425,8 @@ public class StreamControls {
+             boolean ok = r.ok() && (r.json.optBoolean("direct") || !r.json.isNull("relay"));
+             relayed = ok && !r.json.optBoolean("direct");
+             relayName = r.json.isNull("relay_name") ? "" : r.json.optString("relay_name", "");
+-            String t = !ok ? (ms > 0 ? "Connected" : "Connection unknown")
+-                    : relayed ? "Relayed" + (relayName.isEmpty() ? "" : " through " + relayName) : "Direct";
++            String t = !ok ? s(ms > 0 ? R.string.sol_sc_connected : R.string.sol_sc_conn_unknown)
++                    : relayed ? (relayName.isEmpty() ? s(R.string.sol_sc_relayed) : s(R.string.sol_sc_relayed_via, relayName)) : s(R.string.sol_sc_direct);
+             String line = t + (ms > 0 ? " · " + ms + " ms" : "");
+             ui.post(() -> pathLine.setText(line));
+         }).start();
+@@ -390,22 +443,17 @@ public class StreamControls {
+         long rtt = rtt();
+         int ms = (int) (rtt >> 32), jitter = (int) rtt;
+         float loss = r != null ? r.statLossPct : 0, dec = r != null ? r.statDecodeMs : 0, host = r != null ? r.statHostMs : 0;
+-        if (relayed) return "Probably the relay: the stream goes through " + (relayName.isEmpty() ? "a relay server" : relayName)
+-                + " instead of straight to the PC (" + ms + " ms round trip). Being on the same network, or a direct path, is much crisper.";
+-        if (loss > 1.5f || jitter > 20 || ms > 80) return "Probably Wi-Fi or signal: " + String.format("%.1f", loss) + "% of frames lost, "
+-                + ms + " ms round trip, " + jitter + " ms jitter. Move closer to the router or use 5 GHz.";
+-        if (host > 12) return "Probably the PC's encoder: it takes " + String.format("%.0f", host)
+-                + " ms to prepare each frame. Lower the resolution or fps, or close heavy apps on the PC.";
+-        if (dec > 10) return "Probably this phone: it needs " + String.format("%.0f", dec)
+-                + " ms to decode each frame. Lower the resolution or fps.";
+-        return "Nothing stands out right now (" + ms + " ms round trip, " + String.format("%.1f", loss)
+-                + "% lost). If it still feels slow it's probably the app on the PC itself.";
++        if (relayed) return s(R.string.sol_sc_why_relay, relayName.isEmpty() ? s(R.string.sol_sc_a_relay) : relayName, ms);
++        if (loss > 1.5f || jitter > 20 || ms > 80) return s(R.string.sol_sc_why_wifi, loss, ms, jitter);
++        if (host > 12) return s(R.string.sol_sc_why_encoder, host);
++        if (dec > 10) return s(R.string.sol_sc_why_phone, dec);
++        return s(R.string.sol_sc_why_none, ms, loss);
+     }
+ 
+     private void pickFiles() {
+         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                 .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+-        try { game.startActivityForResult(i, PICK_FILES); } catch (Exception e) { toast("No file picker on this phone"); }
++        try { game.startActivityForResult(i, PICK_FILES); } catch (Exception e) { toast(s(R.string.sol_sc_no_picker)); }
+     }
+ 
+     /** The display's real size, landscape, even numbers. */
+@@ -441,15 +489,15 @@ public class StreamControls {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/action",
+                         new JSONObject().put("action", action), 10000);
+-                if (!r.ok()) toast("Failed (" + r.code + ")");
+-            } catch (Exception e) { toast("Failed: " + e.getMessage()); }
++                if (!r.ok()) toast(s(R.string.sol_failed_code, r.code));
++            } catch (Exception e) { toast(s(R.string.sol_failed, e.getMessage())); }
+         }).start();
+     }
+ 
+     private void confirm(String msg, String action) {
+         new AlertDialog.Builder(game).setMessage(msg)
+-                .setPositiveButton("Yes", (d, w) -> { closeSheet(); hostAction(action); })
+-                .setNegativeButton("Cancel", null).show();
++                .setPositiveButton(R.string.sol_yes, (d, w) -> { closeSheet(); hostAction(action); })
++                .setNegativeButton(R.string.sol_cancel, null).show();
+     }
+ 
+     /** The screen being streamed: the last one picked for this host, else its main one. */
+@@ -468,20 +516,20 @@ public class StreamControls {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("GET", "/peer/" + hostIp + "/agent/info", null, 5000);
+                 JSONArray a = r.ok() ? r.json.optJSONArray("screens") : null;
+-                if (a == null || a.length() == 0) { toast("No screens found"); return; }
+-                if (a.length() < 2) { toast("This PC has only one screen"); return; }
++                if (a == null || a.length() == 0) { toast(s(R.string.sol_sc_no_screens)); return; }
++                if (a.length() < 2) { toast(s(R.string.sol_sc_one_screen)); return; }
+                 String cur = currentScreen(a);
+                 String[] names = new String[a.length()];
+                 int checked = -1;
+                 for (int i = 0; i < names.length; i++) {
+                     JSONObject s = a.getJSONObject(i);
+-                    names[i] = s.optString("name", "Screen " + (i + 1)) + (s.has("w") ? "  (" + s.optInt("w") + "×" + s.optInt("h") + ")" : "");
++                    names[i] = s.optString("name", s(R.string.sol_sc_screen_n, i + 1)) + (s.has("w") ? "  (" + s.optInt("w") + "×" + s.optInt("h") + ")" : "");
+                     if (s.optString("id", "").equals(cur)) checked = i;
+                 }
+                 int c = checked;
+-                ui.post(() -> new AlertDialog.Builder(game).setTitle("Screen")
++                ui.post(() -> new AlertDialog.Builder(game).setTitle(R.string.sol_sc_screen)
+                         .setSingleChoiceItems(names, c, (d, i) -> { d.dismiss(); setScreen(a, i, cur); }).show());
+-            } catch (Exception e) { toast("Failed: " + e.getMessage()); }
++            } catch (Exception e) { toast(s(R.string.sol_failed, e.getMessage())); }
+         }).start();
+     }
+ 
+@@ -494,37 +542,39 @@ public class StreamControls {
+         // shortcut: older hosts send no ids and can only switch live; their list order is assumed to match F<n>
+         boolean live = id.isEmpty() || (was != null && was.optInt("w") == s.optInt("w") && was.optInt("h") == s.optInt("h"));
+         if (live) {
+-            if (i >= 12) { toast("Only the first 12 screens can be switched to"); return; }
++            if (i >= 12) { toast(s(R.string.sol_sc_first_12)); return; }
+             combo(0xA2, 0xA4, 0xA0, 0x70 + i); // Ctrl+Alt+Shift+F<n>: the host's server switches with no restart
+             if (!id.isEmpty()) sp.edit().putString("screen_" + hostIp, id).apply();
+             return;
+         }
+         Context app = game.getApplicationContext();
+         Intent again = new Intent(game.getIntent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+-        Toast.makeText(app, "Switching screen…", Toast.LENGTH_SHORT).show();
++        Toast.makeText(app, s(R.string.sol_sc_switching), Toast.LENGTH_SHORT).show();
+         game.finish(); // the host's server restarts on a screen change and would drop this stream anyway
+         new Thread(() -> {
+             String err = null;
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/screen",
+                         new JSONObject().put("id", id), 30000);
+-                if (!r.ok()) err = r.json.optString("error", "the host refused (" + r.code + ")");
++                if (!r.ok()) err = r.json.optString("error", s(R.string.sol_sc_refused, r.code));
+                 else {
+                     sp.edit().putString("screen_" + hostIp, id).apply();
+                     if (r.json.optBoolean("restarted")) {
+                         Thread.sleep(1000);
+-                        if (!com.solinear.DevicesActivity.waitForServer(20)) err = "the host's streaming server did not come back";
++                        if (!com.solinear.DevicesActivity.waitForServer(20)) err = s(R.string.sol_sc_no_server);
+                     }
+                 }
+             } catch (Exception e) { err = e.getMessage(); }
+             String msg = err;
+             ui.post(() -> {
+-                if (msg != null) Toast.makeText(app, "Screen switch failed: " + msg, Toast.LENGTH_LONG).show();
++                if (msg != null) Toast.makeText(app, s(R.string.sol_sc_switch_failed, msg), Toast.LENGTH_LONG).show();
+                 app.startActivity(again); // reconnect either way, so a failed switch doesn't leave you with no stream
+             });
+         }).start();
+     }
+ 
++    private String s(int id, Object... a) { return game.getString(id, a); }
++
+     private void toast(String s) { ui.post(() -> Toast.makeText(game, s, Toast.LENGTH_SHORT).show()); }
+ 
+     private int dp(int v) {
+@@ -614,7 +664,7 @@ public class StreamControls {
+         s.setOnCheckedChangeListener((b, c) -> {
+             if (!c) return;
+             b.setChecked(false);
+-            toast("The host can't do this yet");
++            toast(s(R.string.sol_sc_cant_yet));
+         });
+         return row;
+     }
+diff --git a/app/src/main/java/com/solinear/stream/VirtualMouseView.java b/app/src/main/java/com/solinear/stream/VirtualMouseView.java
+index b77583cf..01fc463f 100644
+--- a/app/src/main/java/com/solinear/stream/VirtualMouseView.java
++++ b/app/src/main/java/com/solinear/stream/VirtualMouseView.java
+@@ -103,7 +103,7 @@ public class VirtualMouseView extends View {
+         dp = ctx.getResources().getDisplayMetrics().density;
+         pad = PAD_PX * dp;
+         java.util.Arrays.fill(region, NONE);
+-        setContentDescription("Virtual mouse");
++        setContentDescription(ctx.getString(com.limelight.R.string.sol_sc_vmouse));
+         locked = ctx.getSharedPreferences("solinear", Context.MODE_PRIVATE).getBoolean("vmouse_locked", false);
+         rl.set(pad + 4 * dp, pad + 22 * dp, pad + 38 * dp, pad + 128 * dp);
+         rr.set(pad + 112 * dp, pad + 22 * dp, pad + 146 * dp, pad + 128 * dp);
+@@ -381,7 +381,7 @@ public class VirtualMouseView extends View {
+             sp = ctx.getSharedPreferences("solinear", Context.MODE_PRIVATE);
+             right = !"left".equals(sp.getString("vmouse_dot_side", "right"));
+             yFrac = sp.getFloat("vmouse_dot_y", 0.62f);
+-            setContentDescription("Show the mouse");
++            setContentDescription(ctx.getString(com.limelight.R.string.sol_vm_show));
+         }
+ 
+         @Override protected void onMeasure(int w, int h) {
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index 6d90de46..dcc9c6f9 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -96,4 +96,143 @@
+     <string name="sol_adv_other">03 // 其他</string>
+     <string name="sol_moonlight_pcs">Moonlight 電腦</string>
+     <string name="sol_reset_defaults">還原預設值</string>
++    <!-- stream screens and the desk controller -->
++    <string name="sol_use_controller">當作控制器使用</string>
++    <string name="sol_pad_tab_trackpad">觸控板</string>
++    <string name="sol_pad_tab_numpad">數字鍵盤</string>
++    <string name="sol_pad_tab_macro">巨集面板</string>
++    <string name="sol_pad_tab_controller">控制器</string>
++    <string name="sol_pad_newer">這台電腦需要更新版的 Solinear</string>
++    <string name="sol_pad_keys_note">只會送出按鍵和滑鼠：這台電腦還沒有虛擬遊戲控制器</string>
++    <string name="sol_pad_close">關閉</string>
++    <string name="sol_pad_gyro">陀螺儀（傾斜手機來瞄準）</string>
++    <string name="sol_pad_lang">切換主機的輸入法</string>
++    <string name="sol_pad_edit">編輯遊戲面板</string>
++    <string name="sol_pad_add_button">＋ 按鈕</string>
++    <string name="sol_pad_add_stick">＋ 搖桿</string>
++    <string name="sol_pad_add_pad">＋ 觸控區</string>
++    <string name="sol_pad_look_minus">視角 −</string>
++    <string name="sol_pad_look_plus">視角 +</string>
++    <string name="sol_pad_look">視角 %1$.2f</string>
++    <string name="sol_pad_reset">重設</string>
++    <string name="sol_pad_done">完成</string>
++    <string name="sol_pad_label">標籤</string>
++    <string name="sol_pad_smaller">縮小</string>
++    <string name="sol_pad_bigger">放大</string>
++    <string name="sol_pad_delete">刪除</string>
++    <string name="sol_pad_does">功能：%1$s ▾</string>
++    <string name="sol_pad_mode_toggle">模式：切換</string>
++    <string name="sol_pad_mode_hold">模式：按住</string>
++    <string name="sol_pad_stick_does">搖桿的功能</string>
++    <string name="sol_pad_pad_does">觸控區的功能</string>
++    <string name="sol_pad_button_does">按鈕的功能</string>
++    <string name="sol_pad_label_title">標籤（留空則使用動作名稱）</string>
++    <string name="sol_pad_ok">確定</string>
++    <string name="sol_pad_cancel">取消</string>
++    <string name="sol_pad_left_click">左鍵</string>
++    <string name="sol_pad_right_click">右鍵</string>
++    <string name="sol_pad_middle_click">中鍵</string>
++    <string name="sol_pad_wheel_up">滾輪向上</string>
++    <string name="sol_pad_wheel_down">滾輪向下</string>
++    <string name="sol_pad_arrow_keys">方向鍵</string>
++    <string name="sol_pad_mouse">滑鼠</string>
++    <string name="sol_pad_left_stick">左搖桿</string>
++    <string name="sol_pad_right_stick">右搖桿</string>
++    <string name="sol_pad_touchpad">觸控板</string>
++    <string name="sol_pad_dpad_up">方向鍵 上</string>
++    <string name="sol_pad_dpad_down">方向鍵 下</string>
++    <string name="sol_pad_dpad_left">方向鍵 左</string>
++    <string name="sol_pad_dpad_right">方向鍵 右</string>
++    <string name="sol_sc_menu">選單</string>
++    <string name="sol_sc_sending_1">正在傳送 1 個檔案…</string>
++    <string name="sol_sc_sending_n">正在傳送 %1$d 個檔案…</string>
++    <string name="sol_sc_sending_pct">正在傳送… %1$d%%</string>
++    <string name="sol_sc_sent">已傳到主機的「檔案」資料夾</string>
++    <string name="sol_sc_send_failed">傳送失敗：%1$s</string>
++    <string name="sol_sc_close_menu">關閉選單</string>
++    <string name="sol_sc_close">✕ 關閉</string>
++    <string name="sol_sc_checking">正在檢查連線…</string>
++    <string name="sol_sc_why">為什麼會卡？</string>
++    <string name="sol_sc_quit">離開</string>
++    <string name="sol_sc_screen">螢幕</string>
++    <string name="sol_sc_record">錄影</string>
++    <string name="sol_sc_no_record">還不能錄影</string>
++    <string name="sol_sc_screenshot">截圖</string>
++    <string name="sol_sc_sound_on">聲音開</string>
++    <string name="sol_sc_sound_off">聲音關</string>
++    <string name="sol_sc_desktop">桌面</string>
++    <string name="sol_sc_lock">鎖定</string>
++    <string name="sol_sc_rotate">旋轉：%1$s</string>
++    <string name="sol_sc_rot_auto">自動</string>
++    <string name="sol_sc_rot_upright">直向</string>
++    <string name="sol_sc_rot_sideways">橫向</string>
++    <string name="sol_sc_confirm_shutdown">要關閉主機嗎？</string>
++    <string name="sol_sc_confirm_restart">要重新啟動主機嗎？</string>
++    <string name="sol_sc_task_mgr">工作管理員</string>
++    <string name="sol_sc_files">檔案</string>
++    <string name="sol_sc_send_files">傳送檔案</string>
++    <string name="sol_sc_force_quit">強制結束</string>
++    <string name="sol_sc_mouse">滑鼠</string>
++    <string name="sol_sc_cursor">游標</string>
++    <string name="sol_sc_touch">觸控</string>
++    <string name="sol_sc_vmouse">虛擬滑鼠</string>
++    <string name="sol_sc_gaming">遊戲模式</string>
++    <string name="sol_sc_gaming_hint">為 3D 遊戲鎖定滑鼠；拖曳 = 轉動視角（不點擊），輕點 = 點擊</string>
++    <string name="sol_sc_drag_speed">拖曳速度（遊戲模式、滑鼠搖桿）</string>
++    <string name="sol_sc_slow">慢</string>
++    <string name="sol_sc_normal">普通</string>
++    <string name="sol_sc_fast">快</string>
++    <string name="sol_sc_very_fast">很快</string>
++    <string name="sol_sc_lock_view">鎖定縮放與位置</string>
++    <string name="sol_sc_lock_view_hint">避免不小心縮放或平移</string>
++    <string name="sol_sc_keyboard">鍵盤</string>
++    <string name="sol_sc_custom">自訂</string>
++    <string name="sol_sc_game_pad">遊戲面板</string>
++    <string name="sol_sc_controller">控制器</string>
++    <string name="sol_sc_autocorrect">手機自動校正</string>
++    <string name="sol_sc_autocorrect_hint">建議字詞與滑動輸入；送出完成的字詞</string>
++    <string name="sol_sc_picture">畫面</string>
++    <string name="sol_sc_smooth">流暢</string>
++    <string name="sol_sc_auto">自動</string>
++    <string name="sol_sc_sharp">清晰</string>
++    <string name="sol_sc_phone">手機</string>
++    <string name="sol_sc_stats">顯示串流統計</string>
++    <string name="sol_sc_wallpaper">隱藏主機的桌布</string>
++    <string name="sol_sc_wallpaper_hint">網路慢時會更快</string>
++    <string name="sol_sc_privacy">隱私</string>
++    <string name="sol_sc_blackout">讓主機的螢幕變黑</string>
++    <string name="sol_sc_blackout_hint">在主機旁的人什麼都看不到</string>
++    <string name="sol_sc_connected">已連線</string>
++    <string name="sol_sc_conn_unknown">連線狀態不明</string>
++    <string name="sol_sc_relayed">中繼連線</string>
++    <string name="sol_sc_relayed_via">經由 %1$s 中繼</string>
++    <string name="sol_sc_direct">直連</string>
++    <string name="sol_sc_a_relay">中繼伺服器</string>
++    <string name="sol_sc_why_relay">可能是中繼的關係：串流經過 %1$s，而不是直接連到電腦（來回 %2$d ms）。在同一個網路或走直連路徑會清晰得多。</string>
++    <string name="sol_sc_why_wifi">可能是 Wi-Fi 或訊號：掉了 %1$.1f%% 的畫面，來回 %2$d ms，抖動 %3$d ms。請靠近路由器，或改用 5 GHz。</string>
++    <string name="sol_sc_why_encoder">可能是電腦的編碼器：每個畫面要花 %1$.0f ms 準備。請降低解析度或幀率，或關掉電腦上吃資源的程式。</string>
++    <string name="sol_sc_why_phone">可能是這支手機：每個畫面要花 %1$.0f ms 解碼。請降低解析度或幀率。</string>
++    <string name="sol_sc_why_none">目前看不出特別的問題（來回 %1$d ms，掉 %2$.1f%%）。如果還是覺得慢，多半是電腦上的程式本身。</string>
++    <string name="sol_sc_no_picker">這支手機沒有檔案選擇器</string>
++    <string name="sol_sc_no_screens">找不到螢幕</string>
++    <string name="sol_sc_one_screen">這台電腦只有一個螢幕</string>
++    <string name="sol_sc_screen_n">螢幕 %1$d</string>
++    <string name="sol_sc_first_12">只能切換到前 12 個螢幕</string>
++    <string name="sol_sc_switching">正在切換螢幕…</string>
++    <string name="sol_sc_refused">主機拒絕了（%1$d）</string>
++    <string name="sol_sc_no_server">主機的串流伺服器沒有恢復</string>
++    <string name="sol_sc_switch_failed">切換螢幕失敗：%1$s</string>
++    <string name="sol_sc_cant_yet">主機還不能這樣做</string>
++    <string name="sol_kb_shortcut">快速鍵</string>
++    <string name="sol_kb_close">關閉</string>
++    <string name="sol_kb_phone">手機鍵盤</string>
++    <string name="sol_kb_add_custom">新增自訂快速鍵</string>
++    <string name="sol_kb_custom_title">自訂快速鍵</string>
++    <string name="sol_kb_not_understood">看不懂：%1$s</string>
++    <string name="sol_hf_cant_open">無法開啟</string>
++    <string name="sol_hf_failed">失敗（%1$d）</string>
++    <string name="sol_ss_no_picture">還沒有畫面</string>
++    <string name="sol_ss_failed">截圖失敗</string>
++    <string name="sol_ss_saved">截圖已儲存到相簿</string>
++    <string name="sol_vm_show">顯示滑鼠</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index f61504cb..d5ae3beb 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <!-- Solinear screens (DevicesActivity, Settings, Advanced, update strip). Stream screens (stream/*) are not here yet. -->
++    <!-- Solinear screens (DevicesActivity, Settings, Advanced, update strip). -->
+     <string name="sol_refresh">Refresh</string>
+     <string name="sol_settings">Settings</string>
+     <string name="sol_refreshing">Refreshing...</string>
+@@ -101,4 +101,143 @@
+     <string name="sol_adv_other">03 // Other</string>
+     <string name="sol_moonlight_pcs">Moonlight PCs</string>
+     <string name="sol_reset_defaults">Reset to defaults</string>
++    <!-- stream screens and the desk controller -->
++    <string name="sol_use_controller">Use as controller</string>
++    <string name="sol_pad_tab_trackpad">Trackpad</string>
++    <string name="sol_pad_tab_numpad">Numpad</string>
++    <string name="sol_pad_tab_macro">Macro pad</string>
++    <string name="sol_pad_tab_controller">Controller</string>
++    <string name="sol_pad_newer">This PC needs a newer Solinear</string>
++    <string name="sol_pad_keys_note">Keys and mouse only: the PC has no virtual game controller yet</string>
++    <string name="sol_pad_close">Close</string>
++    <string name="sol_pad_gyro">Gyro (aim by tilting the phone)</string>
++    <string name="sol_pad_lang">Switch the host\'s input language</string>
++    <string name="sol_pad_edit">Edit the game pad</string>
++    <string name="sol_pad_add_button">+ Button</string>
++    <string name="sol_pad_add_stick">+ Stick</string>
++    <string name="sol_pad_add_pad">+ Pad</string>
++    <string name="sol_pad_look_minus">Look −</string>
++    <string name="sol_pad_look_plus">Look +</string>
++    <string name="sol_pad_look">look %1$.2f</string>
++    <string name="sol_pad_reset">Reset</string>
++    <string name="sol_pad_done">Done</string>
++    <string name="sol_pad_label">Label</string>
++    <string name="sol_pad_smaller">Smaller</string>
++    <string name="sol_pad_bigger">Bigger</string>
++    <string name="sol_pad_delete">Delete</string>
++    <string name="sol_pad_does">Does: %1$s ▾</string>
++    <string name="sol_pad_mode_toggle">Mode: Toggle</string>
++    <string name="sol_pad_mode_hold">Mode: Hold</string>
++    <string name="sol_pad_stick_does">Stick does</string>
++    <string name="sol_pad_pad_does">Touch area does</string>
++    <string name="sol_pad_button_does">Button does</string>
++    <string name="sol_pad_label_title">Label (empty = the action\'s name)</string>
++    <string name="sol_pad_ok">OK</string>
++    <string name="sol_pad_cancel">Cancel</string>
++    <string name="sol_pad_left_click">Left click</string>
++    <string name="sol_pad_right_click">Right click</string>
++    <string name="sol_pad_middle_click">Middle click</string>
++    <string name="sol_pad_wheel_up">Wheel up</string>
++    <string name="sol_pad_wheel_down">Wheel down</string>
++    <string name="sol_pad_arrow_keys">Arrow keys</string>
++    <string name="sol_pad_mouse">Mouse</string>
++    <string name="sol_pad_left_stick">Left stick</string>
++    <string name="sol_pad_right_stick">Right stick</string>
++    <string name="sol_pad_touchpad">Touchpad</string>
++    <string name="sol_pad_dpad_up">D-pad up</string>
++    <string name="sol_pad_dpad_down">D-pad down</string>
++    <string name="sol_pad_dpad_left">D-pad left</string>
++    <string name="sol_pad_dpad_right">D-pad right</string>
++    <string name="sol_sc_menu">Menu</string>
++    <string name="sol_sc_sending_1">Sending 1 file…</string>
++    <string name="sol_sc_sending_n">Sending %1$d files…</string>
++    <string name="sol_sc_sending_pct">Sending… %1$d%%</string>
++    <string name="sol_sc_sent">Sent to the host\'s Files folder</string>
++    <string name="sol_sc_send_failed">Send failed: %1$s</string>
++    <string name="sol_sc_close_menu">Close the menu</string>
++    <string name="sol_sc_close">✕ CLOSE</string>
++    <string name="sol_sc_checking">Checking the connection…</string>
++    <string name="sol_sc_why">Why is it laggy?</string>
++    <string name="sol_sc_quit">Quit</string>
++    <string name="sol_sc_screen">Screen</string>
++    <string name="sol_sc_record">Record</string>
++    <string name="sol_sc_no_record">Recording isn\'t available yet</string>
++    <string name="sol_sc_screenshot">Screenshot</string>
++    <string name="sol_sc_sound_on">Sound on</string>
++    <string name="sol_sc_sound_off">Sound off</string>
++    <string name="sol_sc_desktop">Desktop</string>
++    <string name="sol_sc_lock">Lock</string>
++    <string name="sol_sc_rotate">Rotate: %1$s</string>
++    <string name="sol_sc_rot_auto">auto</string>
++    <string name="sol_sc_rot_upright">upright</string>
++    <string name="sol_sc_rot_sideways">sideways</string>
++    <string name="sol_sc_confirm_shutdown">Shut down the host?</string>
++    <string name="sol_sc_confirm_restart">Restart the host?</string>
++    <string name="sol_sc_task_mgr">Task Mgr</string>
++    <string name="sol_sc_files">Files</string>
++    <string name="sol_sc_send_files">Send files</string>
++    <string name="sol_sc_force_quit">Force quit</string>
++    <string name="sol_sc_mouse">Mouse</string>
++    <string name="sol_sc_cursor">Cursor</string>
++    <string name="sol_sc_touch">Touch</string>
++    <string name="sol_sc_vmouse">Virtual mouse</string>
++    <string name="sol_sc_gaming">Gaming mode</string>
++    <string name="sol_sc_gaming_hint">mouse captured for 3D games; drag = look around (no click), tap = click</string>
++    <string name="sol_sc_drag_speed">Drag speed (gaming mode, mouse stick)</string>
++    <string name="sol_sc_slow">Slow</string>
++    <string name="sol_sc_normal">Normal</string>
++    <string name="sol_sc_fast">Fast</string>
++    <string name="sol_sc_very_fast">Very fast</string>
++    <string name="sol_sc_lock_view">Lock zoom and position</string>
++    <string name="sol_sc_lock_view_hint">no accidental pinch or pan</string>
++    <string name="sol_sc_keyboard">Keyboard</string>
++    <string name="sol_sc_custom">Custom</string>
++    <string name="sol_sc_game_pad">Game pad</string>
++    <string name="sol_sc_controller">Controller</string>
++    <string name="sol_sc_autocorrect">Phone autocorrect</string>
++    <string name="sol_sc_autocorrect_hint">suggestions and swipe; sends finished words</string>
++    <string name="sol_sc_picture">Picture</string>
++    <string name="sol_sc_smooth">Smooth</string>
++    <string name="sol_sc_auto">Auto</string>
++    <string name="sol_sc_sharp">Sharp</string>
++    <string name="sol_sc_phone">Phone</string>
++    <string name="sol_sc_stats">Show stream stats</string>
++    <string name="sol_sc_wallpaper">Hide the host\'s wallpaper</string>
++    <string name="sol_sc_wallpaper_hint">faster on slow networks</string>
++    <string name="sol_sc_privacy">Privacy</string>
++    <string name="sol_sc_blackout">Black out the host\'s screen</string>
++    <string name="sol_sc_blackout_hint">people at the host see nothing</string>
++    <string name="sol_sc_connected">Connected</string>
++    <string name="sol_sc_conn_unknown">Connection unknown</string>
++    <string name="sol_sc_relayed">Relayed</string>
++    <string name="sol_sc_relayed_via">Relayed through %1$s</string>
++    <string name="sol_sc_direct">Direct</string>
++    <string name="sol_sc_a_relay">a relay server</string>
++    <string name="sol_sc_why_relay">Probably the relay: the stream goes through %1$s instead of straight to the PC (%2$d ms round trip). Being on the same network, or a direct path, is much crisper.</string>
++    <string name="sol_sc_why_wifi">Probably Wi-Fi or signal: %1$.1f%% of frames lost, %2$d ms round trip, %3$d ms jitter. Move closer to the router or use 5 GHz.</string>
++    <string name="sol_sc_why_encoder">Probably the PC\'s encoder: it takes %1$.0f ms to prepare each frame. Lower the resolution or fps, or close heavy apps on the PC.</string>
++    <string name="sol_sc_why_phone">Probably this phone: it needs %1$.0f ms to decode each frame. Lower the resolution or fps.</string>
++    <string name="sol_sc_why_none">Nothing stands out right now (%1$d ms round trip, %2$.1f%% lost). If it still feels slow it\'s probably the app on the PC itself.</string>
++    <string name="sol_sc_no_picker">No file picker on this phone</string>
++    <string name="sol_sc_no_screens">No screens found</string>
++    <string name="sol_sc_one_screen">This PC has only one screen</string>
++    <string name="sol_sc_screen_n">Screen %1$d</string>
++    <string name="sol_sc_first_12">Only the first 12 screens can be switched to</string>
++    <string name="sol_sc_switching">Switching screen…</string>
++    <string name="sol_sc_refused">the host refused (%1$d)</string>
++    <string name="sol_sc_no_server">the host\'s streaming server did not come back</string>
++    <string name="sol_sc_switch_failed">Screen switch failed: %1$s</string>
++    <string name="sol_sc_cant_yet">The host can\'t do this yet</string>
++    <string name="sol_kb_shortcut">Shortcut</string>
++    <string name="sol_kb_close">Close</string>
++    <string name="sol_kb_phone">Phone keyboard</string>
++    <string name="sol_kb_add_custom">Add custom shortcut</string>
++    <string name="sol_kb_custom_title">Custom shortcut</string>
++    <string name="sol_kb_not_understood">Not understood: %1$s</string>
++    <string name="sol_hf_cant_open">can\'t open</string>
++    <string name="sol_hf_failed">failed (%1$d)</string>
++    <string name="sol_ss_no_picture">No picture yet</string>
++    <string name="sol_ss_failed">Screenshot failed</string>
++    <string name="sol_ss_saved">Screenshot saved to Photos</string>
++    <string name="sol_vm_show">Show the mouse</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

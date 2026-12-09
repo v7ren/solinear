@@ -1,0 +1,680 @@
+From 158e4326be3b43b1aa2758e2c808e47b2f1df135 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 8 Dec 2026 12:18:27 +0800
+Subject: [PATCH 33/51] UX pass: plain errors, honest stream menu, sign-out in
+ Settings, status dot, contrast, 48dp targets
+
+---
+ .../main/java/com/solinear/AgentActivity.java |  8 +--
+ .../java/com/solinear/DevicesActivity.java    | 45 +++++++--------
+ app/src/main/java/com/solinear/Diag.java      |  7 ++-
+ .../main/java/com/solinear/PadActivity.java   |  2 +-
+ .../java/com/solinear/SettingsActivity.java   |  9 ++-
+ .../com/solinear/stream/StreamControls.java   | 56 ++++++++-----------
+ app/src/main/java/com/solinear/ui/Sol.java    |  8 +--
+ .../main/res/values-zh-rTW/sol_strings.xml    | 33 +++++------
+ app/src/main/res/values/sol_strings.xml       | 33 +++++------
+ 9 files changed, 97 insertions(+), 104 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/AgentActivity.java b/app/src/main/java/com/solinear/AgentActivity.java
+index d825862d..44a1db6f 100644
+--- a/app/src/main/java/com/solinear/AgentActivity.java
++++ b/app/src/main/java/com/solinear/AgentActivity.java
+@@ -191,7 +191,7 @@ public class AgentActivity extends Activity {
+                     setRunning(true);
+                     poll();
+                 });
+-            } catch (Exception e) { ui.post(() -> { sendBtn.setEnabled(true); toast(getString(R.string.sol_failed, e.getMessage())); }); }
++            } catch (Exception e) { ui.post(() -> { sendBtn.setEnabled(true); toast(getString(R.string.sol_action_failed)); }); }
+         });
+     }
+ 
+@@ -228,7 +228,7 @@ public class AgentActivity extends Activity {
+         if (r.code == 403) return getString(R.string.sol_agent_off, name);
+         if (r.code == 409) return getString(R.string.sol_agent_busy);
+         String m = r.json.optString("error", "");
+-        return m.isEmpty() ? getString(R.string.sol_failed_code, r.code) : m;
++        return m.isEmpty() ? getString(R.string.sol_action_failed) : m;
+     }
+ 
+     /** The long poll, from a background thread, while the screen is visible and a task exists. */
+@@ -307,7 +307,7 @@ public class AgentActivity extends Activity {
+     }
+ 
+     private void note(String t, int color) {
+-        chat.addView(Sol.text(this, t, 11, color, false), row());
++        chat.addView(Sol.text(this, t, 12, color, false), row());
+     }
+ 
+     private void addError(String m) {
+@@ -383,7 +383,7 @@ public class AgentActivity extends Activity {
+         stopBtn.setVisibility(on ? View.VISIBLE : View.GONE);
+         followRow.setVisibility(on || ended ? View.GONE : View.VISIBLE);
+         if (on && working == null) {
+-            working = Sol.text(this, getString(R.string.sol_agent_working), 11, Sol.DIM, false);
++            working = Sol.text(this, getString(R.string.sol_agent_working), 12, Sol.DIM, false);
+             chat.addView(working, row());
+         }
+         if (working != null) {
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 91b0f517..3ba865dd 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -88,7 +88,7 @@ public class DevicesActivity extends Activity {
+     private final SolinearNet net = SolinearNet.get();
+     private ArrayAdapter<Device> adapter;
+     private TextView header, empty, statusLine;
+-    private Button signIn, signOut;
++    private Button signIn;
+     // update strip: hidden until the updater has a newer build
+     private LinearLayout strip;
+     private TextView stripTitle, stripSub;
+@@ -177,7 +177,7 @@ public class DevicesActivity extends Activity {
+                 Context c = DevicesActivity.this;
+                 Device d = getItem(i);
+                 if (d.header) {
+-                    TextView t = Sol.text(c, d.name.toUpperCase(), 11, Sol.MUTED, false);
++                    TextView t = Sol.text(c, d.name.toUpperCase(), 12, Sol.MUTED, false);
+                     t.setPadding(Sol.dp(c, 4), Sol.dp(c, 12), 0, 0);
+                     return t;
+                 }
+@@ -185,7 +185,7 @@ public class DevicesActivity extends Activity {
+                 row.setGravity(Gravity.CENTER_VERTICAL);
+                 row.setPadding(Sol.dp(c, 14), Sol.dp(c, 16), Sol.dp(c, 14), Sol.dp(c, 16));
+                 row.setBackground(Sol.pressable(c, Sol.SURFACE, Sol.PRESSED, Sol.BORDER));
+-                row.addView(Sol.dot(c, d.asleep ? Sol.DIM : Sol.RED));
++                row.addView(Sol.dot(c, d.asleep ? Sol.DIM : Sol.TEXT)); // red is for a live stream; the list never knows of one
+                 LinearLayout col = new LinearLayout(c);
+                 col.setOrientation(LinearLayout.VERTICAL);
+                 TextView name = Sol.text(c, d.name, 14, Sol.TEXT, true);
+@@ -194,7 +194,7 @@ public class DevicesActivity extends Activity {
+                 col.addView(name);
+                 String sub = subtitle(d);
+                 if (sub != null) {
+-                    TextView st = Sol.text(c, sub, 10, Sol.MUTED, false);
++                    TextView st = Sol.text(c, sub, 12, Sol.MUTED, false);
+                     st.setSingleLine();
+                     st.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                     col.addView(st);
+@@ -209,7 +209,9 @@ public class DevicesActivity extends Activity {
+                 if (!d.asleep && !d.shared) { // a shared PC has no power or controller menu
+                     TextView more = Sol.text(c, "⋮", 20, Sol.MUTED, false);
+                     more.setContentDescription(getString(R.string.sol_more));
+-                    more.setPadding(Sol.dp(c, 10), Sol.dp(c, 6), Sol.dp(c, 6), Sol.dp(c, 6));
++                    more.setGravity(Gravity.CENTER);
++                    more.setMinWidth(Sol.dp(c, 48));
++                    more.setMinHeight(Sol.dp(c, 48));
+                     more.setOnClickListener(x -> menu(d));
+                     row.addView(more);
+                 }
+@@ -239,14 +241,7 @@ public class DevicesActivity extends Activity {
+         root.addView(statusLine);
+         root.addView(empty);
+         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
+-        // AppTheme has no action bar, so no overflow menu: use plain buttons.
+-        signOut = Sol.outlineButton(this, getString(R.string.sol_sign_out));
+-        signOut.setVisibility(View.GONE);
+-        signOut.setOnClickListener(v -> bg(() -> net.call("POST", "/logout", new JSONObject(), 15000)));
+         root.addView(buildStrip(), new LinearLayout.LayoutParams(-1, -2));
+-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+-        blp.setMargins(0, Sol.dp(this, 8), 0, 0);
+-        root.addView(signOut, blp);
+         // edge-to-edge (targetSdk 35+): keep the content out from under the status and navigation bars
+         FrameLayout frame = new FrameLayout(this);
+         frame.setBackgroundColor(Sol.BG);
+@@ -266,7 +261,10 @@ public class DevicesActivity extends Activity {
+             try {
+                 net.start(this);
+             } catch (Exception e) {
+-                ui.post(() -> header.setText(getString(R.string.sol_net_fail, e.getMessage())));
++                Diag.begin("(network start)", false);
++                Diag.stage("net-start");
++                Diag.end(e.toString());
++                ui.post(() -> header.setText(R.string.sol_net_fail));
+             }
+         });
+     }
+@@ -307,7 +305,7 @@ public class DevicesActivity extends Activity {
+         LinearLayout text = new LinearLayout(this);
+         text.setOrientation(LinearLayout.VERTICAL);
+         stripTitle = Sol.text(this, "", 12, Sol.TEXT, true);
+-        stripSub = Sol.text(this, "", 10, Sol.MUTED, false);
++        stripSub = Sol.text(this, "", 12, Sol.MUTED, false);
+         text.addView(stripTitle);
+         text.addView(stripSub);
+         l1.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+@@ -315,7 +313,9 @@ public class DevicesActivity extends Activity {
+         l1.addView(stripBtn);
+         TextView later = Sol.text(this, "✕", 14, Sol.MUTED, false);
+         later.setContentDescription(getString(R.string.sol_later));
+-        later.setPadding(Sol.dp(this, 12), Sol.dp(this, 8), Sol.dp(this, 4), Sol.dp(this, 8));
++        later.setGravity(Gravity.CENTER);
++        later.setMinWidth(Sol.dp(this, 48));
++        later.setMinHeight(Sol.dp(this, 48));
+         later.setOnClickListener(v -> { dismissedBuild = updBuild; strip.setVisibility(View.GONE); });
+         l1.addView(later);
+         strip.addView(l1);
+@@ -471,7 +471,6 @@ public class DevicesActivity extends Activity {
+         }
+         ui.post(() -> {
+             signIn.setVisibility(state.equals("NeedsLogin") ? View.VISIBLE : View.GONE);
+-            signOut.setVisibility(state.equals("Running") ? View.VISIBLE : View.GONE);
+             header.setText(state.equals("Running") ? getString(R.string.sol_signed_in_as, login)
+                     : state.equals("NeedsLogin") ? getString(R.string.sol_sign_in_to_see) : getString(R.string.sol_starting));
+             adapter.clear();
+@@ -626,13 +625,13 @@ public class DevicesActivity extends Activity {
+         bg(() -> {
+             try {
+                 SolinearNet.Result r = net.call("POST", "/peer/" + d.ip + "/agent/action", new JSONObject().put("action", action), 10000);
+-                if (!r.ok()) { toast(getString(R.string.sol_failed_code, r.code)); return; }
++                if (!r.ok()) { toast(getString(R.string.sol_action_failed)); return; }
+                 Pending p = new Pending();
+                 p.restart = action.equals("restart");
+                 p.text = p.restart ? R.string.sol_restarting : action.equals("sleep") ? R.string.sol_going_sleep : R.string.sol_shutting_down;
+                 pending.put(d.ip, p);
+                 ui.post(adapter::notifyDataSetChanged);
+-            } catch (Exception e) { toast(getString(R.string.sol_failed, e.getMessage())); }
++            } catch (Exception e) { Diag.detail(e.toString()); toast(getString(R.string.sol_action_failed)); }
+         });
+     }
+ 
+@@ -701,7 +700,8 @@ public class DevicesActivity extends Activity {
+             try {
+                 err = run(d);
+             } catch (Exception e) {
+-                err = getString(R.string.sol_failed, e.toString());
++                Diag.detail(e.toString());
++                err = getString(R.string.sol_connect_error, d.name);
+             }
+             Object entry = Diag.end(err);
+             ui.post(() -> {
+@@ -760,7 +760,7 @@ public class DevicesActivity extends Activity {
+             // the owner is asked before anything reaches their streaming ports (up to a minute)
+             status(getString(R.string.sol_ask_owner));
+             SolinearNet.Result a = net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL), 75000);
+-            if (!a.ok()) return a.code == 403 ? getString(R.string.sol_owner_denied) : a.code == 404 ? getString(R.string.sol_guest_old) : getString(R.string.sol_connect_fail, d.name);
++            if (!a.ok()) return a.code == 403 ? getString(R.string.sol_owner_denied) : a.code == 404 ? getString(R.string.sol_guest_old) : getString(R.string.sol_session_fail, d.name);
+         }
+         Diag.stage("precheck");
+         status(getString(R.string.sol_checking, d.name));
+@@ -853,10 +853,11 @@ public class DevicesActivity extends Activity {
+             }
+             if (err == null) {
+                 PairingManager.PairState st = f.get(30, TimeUnit.SECONDS);
+-                if (st != PairingManager.PairState.PAIRED) err = getString(R.string.sol_pair_failed_state, String.valueOf(st));
++                if (st != PairingManager.PairState.PAIRED) { Diag.detail("pair state " + st); err = getString(R.string.sol_pair_failed, d.name); }
+             }
+         } catch (Exception e) {
+-            err = getString(R.string.sol_pair_failed, e.getMessage());
++            Diag.detail(e.toString());
++            err = getString(R.string.sol_pair_failed, d.name);
+         } finally {
+             f.cancel(true);
+             ex.shutdownNow();
+diff --git a/app/src/main/java/com/solinear/Diag.java b/app/src/main/java/com/solinear/Diag.java
+index e2341248..125dda7b 100644
+--- a/app/src/main/java/com/solinear/Diag.java
++++ b/app/src/main/java/com/solinear/Diag.java
+@@ -32,7 +32,7 @@ public final class Diag {
+     }
+ 
+     private static final class Entry {
+-        String time, name, stage = "", outcome = "", ping = "";
++        String time, name, stage = "", outcome = "", ping = "", detail = "";
+         boolean shared;
+     }
+ 
+@@ -50,6 +50,9 @@ public final class Diag {
+ 
+     public static synchronized void stage(String s) { if (cur != null) cur.stage = s; }
+ 
++    /** Raw exception or state text for the log; the user sees a plain sentence instead. */
++    public static synchronized void detail(String s) { if (cur != null) cur.detail = s; }
++
+     /** Returns the finished entry so a ping can be attached to it later. */
+     public static synchronized Object end(String err) {
+         if (cur != null) cur.outcome = err == null ? "ok" : err;
+@@ -96,7 +99,7 @@ public final class Diag {
+             if (LOG.isEmpty()) b.append("(none)\n");
+             for (Entry e : LOG)
+                 b.append(e.time).append(" | ").append(e.name).append(e.shared ? " (shared)" : "").append(" | stage=").append(e.stage)
+-                        .append(" | ").append(e.outcome).append(e.ping.isEmpty() ? "" : " | ping " + e.ping).append('\n');
++                        .append(" | ").append(e.outcome).append(e.detail.isEmpty() ? "" : " | " + e.detail).append(e.ping.isEmpty() ? "" : " | ping " + e.ping).append('\n');
+         }
+ 
+         JSONArray ev = st.json.optJSONArray("events");
+diff --git a/app/src/main/java/com/solinear/PadActivity.java b/app/src/main/java/com/solinear/PadActivity.java
+index 91ed2602..eff46b00 100644
+--- a/app/src/main/java/com/solinear/PadActivity.java
++++ b/app/src/main/java/com/solinear/PadActivity.java
+@@ -87,7 +87,7 @@ public class PadActivity extends Activity {
+         top.addView(x, xl);
+         root.addView(top);
+ 
+-        status = Sol.text(this, "", 11, Sol.DIM, false);
++        status = Sol.text(this, "", 12, Sol.DIM, false);
+         status.setPadding(Sol.dp(this, 4), Sol.dp(this, 4), 0, Sol.dp(this, 4));
+         root.addView(status);
+ 
+diff --git a/app/src/main/java/com/solinear/SettingsActivity.java b/app/src/main/java/com/solinear/SettingsActivity.java
+index 0dcdc5f7..4f194e86 100644
+--- a/app/src/main/java/com/solinear/SettingsActivity.java
++++ b/app/src/main/java/com/solinear/SettingsActivity.java
+@@ -81,7 +81,7 @@ public class SettingsActivity extends SettingsPage {
+         page.addView(Sliders.bitrate(this, getString(R.string.sol_quality)));
+         page.addView(Sliders.dragSpeed(this));
+         kicker(getString(R.string.sol_kicker_privacy));
+-        // shortcut: only saved for now; the host does not act on these yet
++        // sent with the next connect; the PC applies them when the stream starts
+         toggle(getString(R.string.sol_blackout), sp.getBoolean("privacy_blackout", false), on -> sp.edit().putBoolean("privacy_blackout", on).apply());
+         toggle(getString(R.string.sol_lock_leave), sp.getBoolean("privacy_lock", false), on -> sp.edit().putBoolean("privacy_lock", on).apply());
+         if (ApproveKey.supported()) {
+@@ -100,5 +100,12 @@ public class SettingsActivity extends SettingsPage {
+                 new AlertDialog.Builder(this).setTitle("Solinear")
+                         .setMessage(getString(R.string.sol_build_line, String.valueOf(BuildConfig.SOLINEAR_BUILD)) + "\n" + BuildConfig.VERSION_NAME)
+                         .setPositiveButton(R.string.sol_ok, null).show());
++        kicker(getString(R.string.sol_kicker_account));
++        row(getString(R.string.sol_sign_out), "›", () -> new AlertDialog.Builder(this).setMessage(R.string.sol_confirm_sign_out)
++                .setPositiveButton(R.string.sol_sign_out, (d, w) -> new Thread(() -> {
++                    SolinearNet.get().call("POST", "/logout", new JSONObject(), 15000);
++                    runOnUiThread(this::finish);
++                }).start())
++                .setNegativeButton(R.string.sol_cancel, null).show());
+     }
+ }
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 027225fe..d6aad78f 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -167,8 +167,8 @@ public class StreamControls {
+         m.setContentDescription(s(R.string.sol_sc_menu));
+         m.setOnClickListener(v -> openSheet());
+         menuFab = m;
+-        FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM | Gravity.END);
+-        ml.setMargins(0, 0, dp(17), dp(14 + 50 + 10));
++        FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.END);
++        ml.setMargins(0, 0, dp(13), dp(14 + 50 + 10));
+         root.addView(menuFab, ml);
+ 
+         // The scrim is GONE while closed, so it never steals stream touches.
+@@ -317,16 +317,20 @@ public class StreamControls {
+         grab.setBackground(Sol.box(game, 0xFF444444, 0));
+         FrameLayout grabHit = new FrameLayout(game);
+         grabHit.setPadding(dp(30), dp(12), dp(30), dp(12));
++        grabHit.setMinimumHeight(dp(48));
+         grabHit.addView(grab, new FrameLayout.LayoutParams(dp(40), dp(4)));
+         grabHit.setOnClickListener(v -> closeSheet());
+         grabHit.setContentDescription(s(R.string.sol_sc_close_menu));
+         head.addView(grabHit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+-        TextView x = Sol.text(game, s(R.string.sol_sc_close), 11, Sol.MUTED, false);
+-        x.setPadding(dp(9), dp(5), dp(9), dp(5));
++        TextView x = Sol.text(game, s(R.string.sol_sc_close), 12, Sol.MUTED, false);
++        x.setGravity(Gravity.CENTER);
++        x.setMinHeight(dp(48));
++        x.setMinWidth(dp(48));
++        x.setPadding(dp(12), 0, dp(12), 0);
+         x.setBackground(Sol.pressable(game, 0, Sol.PRESSED, Sol.LINE));
+         x.setOnClickListener(v -> closeSheet());
+         head.addView(x, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+-        panel.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
++        panel.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+ 
+         pathLine = Sol.text(game, s(R.string.sol_sc_checking), 13, Sol.TEXT, true);
+         pathLine.setPadding(0, dp(2), 0, dp(4));
+@@ -341,7 +345,6 @@ public class StreamControls {
+         List<View> acts = new ArrayList<>();
+         acts.add(tile("✕", s(R.string.sol_sc_quit), true, () -> game.finish()));
+         if (!shared) acts.add(tile("⇄", s(R.string.sol_sc_screen), false, closing(this::pickScreen)));
+-        acts.add(tile("●", s(R.string.sol_sc_record), false, () -> toast(s(R.string.sol_sc_no_record))));
+         acts.add(tile("▢", s(R.string.sol_sc_screenshot), false, closing(() ->
+                 ui.postDelayed(() -> Screenshot.take(game, game.getStreamView(), this::toast), 300))));
+         View sound = tile("♪", s(R.string.sol_sc_sound_on), false, null);
+@@ -362,13 +365,13 @@ public class StreamControls {
+         if (!shared) {
+             acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_sc_confirm_shutdown), "shutdown")));
+             acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_sc_confirm_restart), "restart")));
+-            acts.add(tile("⚙", s(R.string.sol_settings), false, closing(() -> hostAction("control"))));
++            acts.add(tile("⚙", s(R.string.sol_sc_pc_settings), false, closing(() -> hostAction("control"))));
+             acts.add(tile("▤", s(R.string.sol_sc_task_mgr), false, closing(() -> hostAction("taskmgr"))));
+             acts.add(tile("▦", s(R.string.sol_sc_files), false, closing(() -> hostAction("explorer"))));
+         }
+         acts.add(tile("⇪", s(R.string.sol_sc_send_files), false, closing(this::pickFiles)));
+         if (mac) acts.add(tile("⌘", s(R.string.sol_sc_force_quit), false, closing(() -> combo(0xA4, 0x5B, 0x1B)))); // ⌥⌘Esc
+-        else acts.add(tile("⌘", "C+A+Del", false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
++        else acts.add(tile("⌘", s(R.string.sol_sc_cad), false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
+         panel.addView(grid(acts));
+ 
+         panel.addView(section(s(R.string.sol_sc_mouse)));
+@@ -414,10 +417,6 @@ public class StreamControls {
+             moon.edit().putBoolean("checkbox_enable_perf_overlay", on).apply();
+             game.setPerfOverlay(on);
+         }));
+-        panel.addView(stubToggle(s(R.string.sol_sc_wallpaper), s(R.string.sol_sc_wallpaper_hint)));
+-
+-        panel.addView(section(s(R.string.sol_sc_privacy)));
+-        panel.addView(stubToggle(s(R.string.sol_sc_blackout), s(R.string.sol_sc_blackout_hint)));
+     }
+ 
+     /** Top of the menu: Direct or Relayed (through where) and the round trip, from the helper's /ping. */
+@@ -493,8 +492,8 @@ public class StreamControls {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/action",
+                         new JSONObject().put("action", action), 10000);
+-                if (!r.ok()) toast(s(R.string.sol_failed_code, r.code));
+-            } catch (Exception e) { toast(s(R.string.sol_failed, e.getMessage())); }
++                if (!r.ok()) toast(s(R.string.sol_action_failed));
++            } catch (Exception e) { toast(s(R.string.sol_action_failed)); }
+         }).start();
+     }
+ 
+@@ -533,7 +532,7 @@ public class StreamControls {
+                 int c = checked;
+                 ui.post(() -> new AlertDialog.Builder(game).setTitle(R.string.sol_sc_screen)
+                         .setSingleChoiceItems(names, c, (d, i) -> { d.dismiss(); setScreen(a, i, cur); }).show());
+-            } catch (Exception e) { toast(s(R.string.sol_failed, e.getMessage())); }
++            } catch (Exception e) { toast(s(R.string.sol_action_failed)); }
+         }).start();
+     }
+ 
+@@ -560,7 +559,7 @@ public class StreamControls {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/screen",
+                         new JSONObject().put("id", id), 30000);
+-                if (!r.ok()) err = r.json.optString("error", s(R.string.sol_sc_refused, r.code));
++                if (!r.ok()) err = r.json.optString("error", s(R.string.sol_sc_refused));
+                 else {
+                     sp.edit().putString("screen_" + hostIp, id).apply();
+                     if (r.json.optBoolean("restarted")) {
+@@ -568,7 +567,7 @@ public class StreamControls {
+                         if (!com.solinear.DevicesActivity.waitForServer(20)) err = s(R.string.sol_sc_no_server);
+                     }
+                 }
+-            } catch (Exception e) { err = e.getMessage(); }
++            } catch (Exception e) { err = s(R.string.sol_sc_dropped); }
+             String msg = err;
+             ui.post(() -> {
+                 if (msg != null) Toast.makeText(app, s(R.string.sol_sc_switch_failed, msg), Toast.LENGTH_LONG).show();
+@@ -585,13 +584,13 @@ public class StreamControls {
+         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, game.getResources().getDisplayMetrics());
+     }
+ 
+-    /** Five tiles per row. */
++    /** Four tiles per row: room for 12 sp labels. */
+     private View grid(List<View> tiles) {
+         LinearLayout col = new LinearLayout(game);
+         col.setOrientation(LinearLayout.VERTICAL);
+-        for (int i = 0; i < tiles.size(); i += 5) {
++        for (int i = 0; i < tiles.size(); i += 4) {
+             LinearLayout row = new LinearLayout(game);
+-            for (int j = i; j < i + 5; j++) {
++            for (int j = i; j < i + 4; j++) {
+                 View t = j < tiles.size() ? tiles.get(j) : new View(game);
+                 row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+             }
+@@ -606,6 +605,7 @@ public class StreamControls {
+         t.setOrientation(LinearLayout.VERTICAL);
+         t.setGravity(Gravity.CENTER_HORIZONTAL);
+         t.setPadding(0, dp(5), 0, dp(5));
++        t.setMinimumHeight(dp(48));
+         t.setBackground(Sol.pressable(game, 0, Sol.PRESSED, 0));
+         TextView g = Sol.text(game, glyph, 14, danger ? Sol.RED : Sol.TEXT, true);
+         g.setGravity(Gravity.CENTER);
+@@ -613,7 +613,7 @@ public class StreamControls {
+         box.setCornerRadius(dp(10));
+         g.setBackground(box);
+         t.addView(g, new LinearLayout.LayoutParams(dp(36), dp(36)));
+-        TextView l = Sol.text(game, label.toUpperCase(), 9, 0xFFDDDDDD, false);
++        TextView l = Sol.text(game, label.toUpperCase(), 12, 0xFFDDDDDD, false);
+         l.setGravity(Gravity.CENTER);
+         l.setMaxLines(2); // "ROTATE: SIDEWAYS" wraps on narrow phones
+         l.setPadding(0, dp(4), 0, 0);
+@@ -645,7 +645,7 @@ public class StreamControls {
+         if (hint != null) {
+             SpannableString h = new SpannableString("  (" + hint + ")");
+             h.setSpan(new ForegroundColorSpan(Sol.DIM), 0, h.length(), 0);
+-            h.setSpan(new RelativeSizeSpan(0.85f), 0, h.length(), 0);
++            h.setSpan(new RelativeSizeSpan(0.93f), 0, h.length(), 0);
+             l.append(h);
+         }
+         row.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+@@ -660,16 +660,4 @@ public class StreamControls {
+         row.setOnClickListener(v -> s.toggle());
+         return row;
+     }
+-
+-    /** A switch for something the host can't do yet: says so and stays off. */
+-    private View stubToggle(String label, String hint) {
+-        View row = toggle(label, hint, false, null);
+-        Switch s = (Switch) ((LinearLayout) row).getChildAt(1);
+-        s.setOnCheckedChangeListener((b, c) -> {
+-            if (!c) return;
+-            b.setChecked(false);
+-            toast(s(R.string.sol_sc_cant_yet));
+-        });
+-        return row;
+-    }
+ }
+diff --git a/app/src/main/java/com/solinear/ui/Sol.java b/app/src/main/java/com/solinear/ui/Sol.java
+index 5bd28d24..313bcfaa 100644
+--- a/app/src/main/java/com/solinear/ui/Sol.java
++++ b/app/src/main/java/com/solinear/ui/Sol.java
+@@ -24,7 +24,7 @@ public final class Sol {
+ 
+     public static final int BG = 0xFF050505, SURFACE = 0xFF0C0C0C, WELL = 0xFF080808, PRESSED = 0xFF1A1A1A;
+     public static final int BORDER = 0xFF222222, LINE = 0xFF2A2A2A, BORDER_HI = 0xFF383838;
+-    public static final int TEXT = 0xFFF2F2F2, MUTED = 0xFF888888, DIM = 0xFF666666, RED = 0xFFD71921;
++    public static final int TEXT = 0xFFF2F2F2, MUTED = 0xFF888888, DIM = 0xFF8A8A8A, RED = 0xFFD71921;
+ 
+     private static Typeface mono, monoBold;
+ 
+@@ -106,14 +106,14 @@ public final class Sol {
+ 
+     /** "01 // YOUR DEVICES" style label. */
+     public static TextView kicker(Context c, String s) {
+-        TextView t = text(c, s.toUpperCase(), 11, DIM, false);
++        TextView t = text(c, s.toUpperCase(), 12, DIM, false);
+         t.setLetterSpacing(0.16f);
+         return t;
+     }
+ 
+     /** Small uppercase tag with a 1px border; red (live) when live. */
+     public static TextView tag(Context c, String s, boolean live) {
+-        TextView t = text(c, s.toUpperCase(), 10, live ? 0xFFFF6B70 : DIM, false);
++        TextView t = text(c, s.toUpperCase(), 12, live ? 0xFFFF6B70 : DIM, false);
+         t.setPadding(dp(c, 6), dp(c, 2), dp(c, 6), dp(c, 2));
+         t.setBackground(box(c, 0, live ? RED : LINE));
+         return t;
+@@ -137,7 +137,7 @@ public final class Sol {
+         row.setBackground(box(c, WELL, LINE));
+         TextView[] cells = new TextView[opts.length];
+         for (int i = 0; i < opts.length; i++) {
+-            TextView t = text(c, opts[i].toUpperCase(), 11, MUTED, false);
++            TextView t = text(c, opts[i].toUpperCase(), 12, MUTED, false);
+             cells[i] = t;
+             t.setGravity(Gravity.CENTER);
+             t.setSingleLine();
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index 367fc023..5389c4c1 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -17,7 +17,7 @@
+     <string name="sol_guest_old">那台電腦的 Solinear 版本太舊，不支援訪客。</string>
+     <string name="sol_wake">喚醒</string>
+     <string name="sol_asleep_toast">%1$s 正在睡眠。家中的 Solinear Waker 可以把它喚醒。</string>
+-    <string name="sol_net_fail">網路無法啟動：%1$s</string>
++    <string name="sol_net_fail">Solinear 無法在這支手機上啟動網路。請關閉應用程式後重新開啟。</string>
+     <string name="sol_later">稍後</string>
+     <string name="sol_update">更新</string>
+     <string name="sol_build_ready">版本 %1$d 已可更新</string>
+@@ -37,17 +37,14 @@
+     <string name="sol_awake">%1$s 已經醒來。</string>
+     <string name="sol_wake_timeout">已送出喚醒訊號，但 %1$s 沒有上線。請確認 Wake-on-LAN 已開啟，而且電腦接的是網路線。</string>
+     <string name="sol_connecting">正在連線到 %1$s…</string>
+-    <string name="sol_failed">失敗：%1$s</string>
+-    <string name="sol_failed_code">失敗（%1$d）</string>
+-    <string name="sol_connect_fail">無法連線到 %1$s。</string>
+-    <string name="sol_not_answering">%1$s 沒有回應。主機功能有開啟嗎？</string>
++    <string name="sol_connect_fail">這支手機無法建立與 %1$s 的連線。請確認已登入 Solinear，然後再試一次。</string>
++    <string name="sol_not_answering">這支手機無法開啟通往 %1$s 串流的連線路徑。請再試一次；若持續發生，請切換 Wi-Fi 與行動數據。</string>
+     <string name="sol_pairing">正在配對…</string>
+     <string name="sol_granting">正在授予權限…</string>
+     <string name="sol_server_no_return">主機的串流伺服器沒有恢復。</string>
+     <string name="sol_no_apps">那台電腦沒有可以串流的應用程式。</string>
+     <string name="sol_other_account">那台電腦屬於另一個帳號。</string>
+-    <string name="sol_pair_failed_state">配對失敗（%1$s）。</string>
+-    <string name="sol_pair_failed">配對失敗：%1$s</string>
++    <string name="sol_pair_failed">與 %1$s 的配對沒有完成。請再試一次；若持續發生，請在那台電腦上重新開啟主機功能。</string>
+     <string name="sol_more">更多</string>
+     <string name="sol_restart">重新啟動</string>
+     <string name="sol_shut_down">關機</string>
+@@ -79,8 +76,8 @@
+     <string name="sol_speed_fast">快</string>
+     <string name="sol_speed_very_fast">很快</string>
+     <string name="sol_kicker_privacy">02 // 主機上的隱私</string>
+-    <string name="sol_blackout">讓它的螢幕變黑</string>
+-    <string name="sol_lock_leave">我離開時自動鎖定</string>
++    <string name="sol_blackout">在我連線的電腦上：讓它們的螢幕變黑</string>
++    <string name="sol_lock_leave">在我連線的電腦上：我離開時自動鎖定</string>
+     <string name="sol_kicker_app">03 // 應用程式</string>
+     <string name="sol_language">語言</string>
+     <string name="sol_lang_system">跟隨系統</string>
+@@ -160,8 +157,6 @@
+     <string name="sol_sc_why">為什麼會卡？</string>
+     <string name="sol_sc_quit">離開</string>
+     <string name="sol_sc_screen">螢幕</string>
+-    <string name="sol_sc_record">錄影</string>
+-    <string name="sol_sc_no_record">還不能錄影</string>
+     <string name="sol_sc_screenshot">截圖</string>
+     <string name="sol_sc_sound_on">聲音開</string>
+     <string name="sol_sc_sound_off">聲音關</string>
+@@ -202,11 +197,6 @@
+     <string name="sol_sc_sharp">清晰</string>
+     <string name="sol_sc_phone">手機</string>
+     <string name="sol_sc_stats">顯示串流統計</string>
+-    <string name="sol_sc_wallpaper">隱藏主機的桌布</string>
+-    <string name="sol_sc_wallpaper_hint">網路慢時會更快</string>
+-    <string name="sol_sc_privacy">隱私</string>
+-    <string name="sol_sc_blackout">讓主機的螢幕變黑</string>
+-    <string name="sol_sc_blackout_hint">在主機旁的人什麼都看不到</string>
+     <string name="sol_sc_connected">已連線</string>
+     <string name="sol_sc_conn_unknown">連線狀態不明</string>
+     <string name="sol_sc_relayed">中繼連線</string>
+@@ -224,10 +214,9 @@
+     <string name="sol_sc_screen_n">螢幕 %1$d</string>
+     <string name="sol_sc_first_12">只能切換到前 12 個螢幕</string>
+     <string name="sol_sc_switching">正在切換螢幕…</string>
+-    <string name="sol_sc_refused">主機拒絕了（%1$d）</string>
++    <string name="sol_sc_refused">主機拒絕了</string>
+     <string name="sol_sc_no_server">主機的串流伺服器沒有恢復</string>
+     <string name="sol_sc_switch_failed">切換螢幕失敗：%1$s</string>
+-    <string name="sol_sc_cant_yet">主機還不能這樣做</string>
+     <string name="sol_kb_shortcut">快速鍵</string>
+     <string name="sol_kb_close">關閉</string>
+     <string name="sol_kb_phone">手機鍵盤</string>
+@@ -289,4 +278,12 @@
+     <string name="sol_stream_down">%1$s 的串流伺服器沒有在執行。請在 %1$s 上開啟 Solinear 重新啟動。</string>
+     <string name="sol_copy_diag">複製診斷資訊</string>
+     <string name="sol_diag_copied">已複製診斷資訊</string>
++    <string name="sol_action_failed">操作沒有成功。請檢查網路連線後再試一次。</string>
++    <string name="sol_connect_error">連線到 %1$s 時發生問題。請再試一次；若持續發生，請點「複製診斷資訊」。</string>
++    <string name="sol_session_fail">無法向 %1$s 要求存取。請檢查網路連線後再試一次。</string>
++    <string name="sol_sc_pc_settings">電腦設定</string>
++    <string name="sol_sc_cad">Ctrl+Alt+Del</string>
++    <string name="sol_kicker_account">04 // 帳號</string>
++    <string name="sol_confirm_sign_out">要在這支手機上登出 Solinear 嗎？之後需要重新登入才能看到你的電腦。</string>
++    <string name="sol_sc_dropped">連線中斷了</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index 3237ce6e..b4b70022 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -18,7 +18,7 @@
+     <string name="sol_guest_old">The Solinear on that PC is too old for guests.</string>
+     <string name="sol_wake">Wake</string>
+     <string name="sol_asleep_toast">%1$s is asleep. A Solinear Waker at home can wake it.</string>
+-    <string name="sol_net_fail">Network failed to start: %1$s</string>
++    <string name="sol_net_fail">Solinear couldn\'t start its network on this phone. Close the app and open it again.</string>
+     <string name="sol_later">Later</string>
+     <string name="sol_update">Update</string>
+     <string name="sol_build_ready">Build %1$d is ready</string>
+@@ -38,17 +38,14 @@
+     <string name="sol_awake">%1$s is awake.</string>
+     <string name="sol_wake_timeout">Sent the wake signal, but %1$s didn\'t come online. Is Wake-on-LAN on, and the PC on a network cable?</string>
+     <string name="sol_connecting">Connecting to %1$s...</string>
+-    <string name="sol_failed">Failed: %1$s</string>
+-    <string name="sol_failed_code">Failed (%1$d)</string>
+-    <string name="sol_connect_fail">Could not connect to %1$s.</string>
+-    <string name="sol_not_answering">%1$s is not answering. Is hosting on?</string>
++    <string name="sol_connect_fail">This phone couldn\'t start a link to %1$s. Make sure you\'re signed in to Solinear, then try again.</string>
++    <string name="sol_not_answering">This phone couldn\'t open a path to %1$s\'s stream. Try again; if it repeats, switch between Wi-Fi and mobile data.</string>
+     <string name="sol_pairing">Pairing...</string>
+     <string name="sol_granting">Granting permissions...</string>
+     <string name="sol_server_no_return">The host\'s streaming server did not come back.</string>
+     <string name="sol_no_apps">That PC has no apps to stream.</string>
+     <string name="sol_other_account">That PC belongs to a different account.</string>
+-    <string name="sol_pair_failed_state">Pairing failed (%1$s).</string>
+-    <string name="sol_pair_failed">Pairing failed: %1$s</string>
++    <string name="sol_pair_failed">Pairing with %1$s didn\'t finish. Try again; if it repeats, restart hosting on that PC.</string>
+     <!-- device menu -->
+     <string name="sol_more">More</string>
+     <string name="sol_restart">Restart</string>
+@@ -83,8 +80,8 @@
+     <string name="sol_speed_fast">Fast</string>
+     <string name="sol_speed_very_fast">Very fast</string>
+     <string name="sol_kicker_privacy">02 // Privacy on the host</string>
+-    <string name="sol_blackout">Black out its screens</string>
+-    <string name="sol_lock_leave">Lock when I leave</string>
++    <string name="sol_blackout">On PCs I connect to: black out their screens</string>
++    <string name="sol_lock_leave">On PCs I connect to: lock them when I leave</string>
+     <string name="sol_kicker_app">03 // App</string>
+     <string name="sol_language">Language</string>
+     <string name="sol_lang_system">System</string>
+@@ -165,8 +162,6 @@
+     <string name="sol_sc_why">Why is it laggy?</string>
+     <string name="sol_sc_quit">Quit</string>
+     <string name="sol_sc_screen">Screen</string>
+-    <string name="sol_sc_record">Record</string>
+-    <string name="sol_sc_no_record">Recording isn\'t available yet</string>
+     <string name="sol_sc_screenshot">Screenshot</string>
+     <string name="sol_sc_sound_on">Sound on</string>
+     <string name="sol_sc_sound_off">Sound off</string>
+@@ -207,11 +202,6 @@
+     <string name="sol_sc_sharp">Sharp</string>
+     <string name="sol_sc_phone">Phone</string>
+     <string name="sol_sc_stats">Show stream stats</string>
+-    <string name="sol_sc_wallpaper">Hide the host\'s wallpaper</string>
+-    <string name="sol_sc_wallpaper_hint">faster on slow networks</string>
+-    <string name="sol_sc_privacy">Privacy</string>
+-    <string name="sol_sc_blackout">Black out the host\'s screen</string>
+-    <string name="sol_sc_blackout_hint">people at the host see nothing</string>
+     <string name="sol_sc_connected">Connected</string>
+     <string name="sol_sc_conn_unknown">Connection unknown</string>
+     <string name="sol_sc_relayed">Relayed</string>
+@@ -229,10 +219,9 @@
+     <string name="sol_sc_screen_n">Screen %1$d</string>
+     <string name="sol_sc_first_12">Only the first 12 screens can be switched to</string>
+     <string name="sol_sc_switching">Switching screen…</string>
+-    <string name="sol_sc_refused">the host refused (%1$d)</string>
++    <string name="sol_sc_refused">the host refused</string>
+     <string name="sol_sc_no_server">the host\'s streaming server did not come back</string>
+     <string name="sol_sc_switch_failed">Screen switch failed: %1$s</string>
+-    <string name="sol_sc_cant_yet">The host can\'t do this yet</string>
+     <string name="sol_kb_shortcut">Shortcut</string>
+     <string name="sol_kb_close">Close</string>
+     <string name="sol_kb_phone">Phone keyboard</string>
+@@ -294,4 +283,12 @@
+     <string name="sol_stream_down">%1$s\'s streaming server isn\'t running. Open Solinear on %1$s to restart it.</string>
+     <string name="sol_copy_diag">Copy diagnostics</string>
+     <string name="sol_diag_copied">Diagnostics copied</string>
++    <string name="sol_action_failed">That didn\'t work. Check your connection and try again.</string>
++    <string name="sol_connect_error">Something went wrong while connecting to %1$s. Try again; if it repeats, tap Copy diagnostics.</string>
++    <string name="sol_session_fail">Couldn\'t ask %1$s for access. Check your connection and try again.</string>
++    <string name="sol_sc_pc_settings">PC settings</string>
++    <string name="sol_sc_cad">Ctrl+Alt+Del</string>
++    <string name="sol_kicker_account">04 // Account</string>
++    <string name="sol_confirm_sign_out">Sign out of Solinear on this phone? You\'ll need to sign in again to see your PCs.</string>
++    <string name="sol_sc_dropped">the connection dropped</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

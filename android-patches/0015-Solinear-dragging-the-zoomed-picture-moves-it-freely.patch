@@ -1,8 +1,8 @@
 From 73e0fc2c2778ff364bd36c4cd6bb6ebb1884fede Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 06:54:20 +0800
-Subject: [PATCH] Solinear: dragging the zoomed picture moves it freely; the
- pointer is pushed along at the edge instead of pulling the picture back
+Subject: [PATCH 15/51] Solinear: dragging the zoomed picture moves it freely;
+ the pointer is pushed along at the edge instead of pulling the picture back
 
 ---
  .../java/com/solinear/stream/Viewport.java    | 19 ++++++++++++++++++-

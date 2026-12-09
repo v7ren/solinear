@@ -1,8 +1,8 @@
 From 14593f353f1cea4264258909ddc14a07e31663d2 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 06:35:20 +0800
-Subject: [PATCH] Solinear: a refresh button on the device list; ask a known PC
- directly even while Tailscale still calls it offline
+Subject: [PATCH 14/51] Solinear: a refresh button on the device list; ask a
+ known PC directly even while Tailscale still calls it offline
 
 ---
  .../main/java/com/solinear/DevicesActivity.java | 17 ++++++++++++++++-

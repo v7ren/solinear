@@ -1,9 +1,9 @@
 From 293c8489fde6b4a29f03299e33a0f9cbb21a3230 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 06:26:15 +0800
-Subject: [PATCH] Solinear: look around with one finger while another holds a
- stick or button; drag speed in the menu; game pad buttons can toggle (tap on,
- tap off) instead of hold
+Subject: [PATCH 13/51] Solinear: look around with one finger while another
+ holds a stick or button; drag speed in the menu; game pad buttons can toggle
+ (tap on, tap off) instead of hold
 
 ---
  .../java/com/solinear/stream/GamePadView.java | 63 ++++++++++++++++++-

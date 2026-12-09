@@ -1,0 +1,280 @@
+From c7c7b323ffded0a65899b6762bb741e23e4413ab Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 7 Dec 2026 14:58:11 +0800
+Subject: [PATCH 31/51] Connect diagnostics: host pre-check with specific
+ errors, connect log, copy diagnostics
+
+---
+ .../java/com/solinear/DevicesActivity.java    |  43 +++++++-
+ app/src/main/java/com/solinear/Diag.java      | 104 ++++++++++++++++++
+ .../main/res/values-zh-rTW/sol_strings.xml    |   7 ++
+ app/src/main/res/values/sol_strings.xml       |   7 ++
+ 4 files changed, 158 insertions(+), 3 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/Diag.java
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 59ad7ed4..366c9998 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -597,6 +597,7 @@ public class DevicesActivity extends Activity {
+         acts.add(R.string.sol_restart);
+         acts.add(R.string.sol_shut_down);
+         if (d.sleepOk) acts.add(R.string.sol_sleep);
++        acts.add(R.string.sol_copy_diag);
+         String[] names = new String[acts.size()];
+         for (int i = 0; i < names.length; i++) names[i] = getString(acts.get(i));
+         new AlertDialog.Builder(this).setTitle(d.name).setItems(names, (dlg, i) -> {
+@@ -605,6 +606,7 @@ public class DevicesActivity extends Activity {
+                 startActivity(new Intent(this, PadActivity.class).putExtra("ip", d.ip).putExtra("name", d.name));
+                 return;
+             }
++            if (a == R.string.sol_copy_diag) { copyDiag(d); return; }
+             if (a == R.string.sol_do_for_me) {
+                 startActivityForResult(new Intent(this, AgentActivity.class).putExtra("ip", d.ip).putExtra("name", d.name)
+                         .putExtra("agents", d.agents.toString()), 7);
+@@ -693,6 +695,7 @@ public class DevicesActivity extends Activity {
+         if (working) return;
+         working = true;
+         setBusy(getString(R.string.sol_connecting, d.name));
++        Diag.begin(d.name, d.shared);
+         bg(() -> {
+             String err;
+             try {
+@@ -700,16 +703,36 @@ public class DevicesActivity extends Activity {
+             } catch (Exception e) {
+                 err = getString(R.string.sol_failed, e.toString());
+             }
++            Object entry = Diag.end(err);
+             ui.post(() -> {
+                 setBusy(null);
+                 working = false;
+             });
+-            if (err != null) toast(err);
++            if (err != null) {
++                String msg = err;
++                ui.post(() -> new AlertDialog.Builder(this).setMessage(msg).setPositiveButton(android.R.string.ok, null)
++                        .setNeutralButton(R.string.sol_copy_diag, (x, w) -> copyDiag(d)).show());
++                Diag.setPing(entry, Diag.pingText(net, d.ip)); // after the dialog is up; 3 s at most
++            }
+         });
+     }
+ 
+     private void status(String s) { ui.post(() -> setBusy(s)); }
+ 
++    /** Builds the diagnostics text off the UI thread, copies it and opens the share sheet. */
++    private void copyDiag(Device d) {
++        bg(() -> {
++            String text = Diag.report(this, net, d.ip, d.name);
++            ui.post(() -> {
++                ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
++                        .setPrimaryClip(android.content.ClipData.newPlainText("Solinear diagnostics", text));
++                Toast.makeText(this, R.string.sol_diag_copied, Toast.LENGTH_SHORT).show();
++                startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
++                        .putExtra(Intent.EXTRA_TEXT, text), getString(R.string.sol_copy_diag)));
++            });
++        });
++    }
++
+     /** In-page status strip with a braille spinner (like .spin on the desktop); null hides it. */
+     private void setBusy(String s) {
+         busyText = s;
+@@ -733,15 +756,27 @@ public class DevicesActivity extends Activity {
+         String certKey = "cert_" + d.ip; // shortcut: keyed by tailnet ip; a re-imaged host just re-pairs
+ 
+         if (d.shared) {
++            Diag.stage("session");
+             // the owner is asked before anything reaches their streaming ports (up to a minute)
+             status(getString(R.string.sol_ask_owner));
+             SolinearNet.Result a = net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL), 75000);
+             if (!a.ok()) return a.code == 403 ? getString(R.string.sol_owner_denied) : a.code == 404 ? getString(R.string.sol_guest_old) : getString(R.string.sol_connect_fail, d.name);
+         }
++        Diag.stage("precheck");
++        status(getString(R.string.sol_checking, d.name));
++        SolinearNet.Result pi = net.call("GET", "/peer/" + d.ip + "/agent/info", null, 8000);
++        String pk = Diag.precheck(pi.code, pi.json, d.shared);
++        if (pk != null) {
++            return getString(pk.equals("sol_not_hosting") ? R.string.sol_not_hosting : pk.equals("sol_not_allowed") ? R.string.sol_not_allowed
++                    : pk.equals("sol_guest_ended") ? R.string.sol_guest_ended : R.string.sol_stream_down, d.name);
++        }
++        Diag.stage("connect");
+         if (!net.call("POST", "/connect", new JSONObject().put("ip", d.ip), 15000).ok())
+             return getString(R.string.sol_connect_fail, d.name);
++        Diag.stage("wait-server");
+         if (!waitForServer(20)) return getString(R.string.sol_not_answering, d.name);
+ 
++        Diag.stage("pair");
+         X509Certificate cert = loadCert(prefs.getString(certKey, null));
+         NvHTTP http = newHttp(cert);
+         String info = http.getServerInfo(true);
+@@ -759,6 +794,7 @@ public class DevicesActivity extends Activity {
+         // who is streaming (the host's "now streaming" popup) and this phone's privacy picks; older hosts ignore it
+         net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL)
+                 .put("blackout", prefs.getBoolean("privacy_blackout", false)).put("lock", prefs.getBoolean("privacy_lock", false)), 10000);
++        Diag.stage("grant");
+         status(getString(R.string.sol_granting));
+         // a guest may not change the host's key map; the session call above applied their permissions
+         SolinearNet.Result k = d.shared ? null : net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
+@@ -768,6 +804,7 @@ public class DevicesActivity extends Activity {
+             info = http.getServerInfo(true);
+         }
+ 
++        Diag.stage("launch");
+         ComputerDetails det = http.getComputerDetails(info);
+         NvApp app = null;
+         for (NvApp a : http.getAppList()) {
+@@ -843,8 +880,8 @@ public class DevicesActivity extends Activity {
+         for (long end = System.currentTimeMillis() + seconds * 1000L; System.currentTimeMillis() < end; Thread.sleep(500)) {
+             try {
+                 HttpURLConnection c = (HttpURLConnection) new URL("http://[::1]:" + PORT + "/serverinfo").openConnection();
+-                c.setConnectTimeout(1500);
+-                c.setReadTimeout(1500);
++                c.setConnectTimeout(3000);
++                c.setReadTimeout(3000);
+                 c.getResponseCode(); // any HTTP answer = up
+                 return true;
+             } catch (IOException ignored) { }
+diff --git a/app/src/main/java/com/solinear/Diag.java b/app/src/main/java/com/solinear/Diag.java
+new file mode 100644
+index 00000000..d9b28f14
+--- /dev/null
++++ b/app/src/main/java/com/solinear/Diag.java
+@@ -0,0 +1,104 @@
++package com.solinear;
++
++import android.content.Context;
++import android.os.Build;
++
++import com.limelight.BuildConfig;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.text.SimpleDateFormat;
++import java.util.ArrayDeque;
++import java.util.Date;
++import java.util.Iterator;
++import java.util.Locale;
++
++/** Why a connect failed: the pre-check mapping, a ring of recent connect attempts, and the "copy diagnostics" text. */
++public final class Diag {
++    private Diag() { }
++
++    /**
++     * Maps the host's /info answer (through the helper proxy) to a string key, or null to carry on as before.
++     * 0 / 502 = host agent not reachable (hosting off or Solinear not running); a missing "stream" key = an older host.
++     */
++    public static String precheck(int code, JSONObject body, boolean shared) {
++        if (code == 0 || code == 502) return "sol_not_hosting";
++        if (code == 403) return shared ? "sol_guest_ended" : "sol_not_allowed";
++        if (code >= 200 && code < 300 && body != null && body.has("stream") && body.optInt("stream", 1) == 0) return "sol_stream_down";
++        return null;
++    }
++
++    private static final class Entry {
++        String time, name, stage = "", outcome = "", ping = "";
++        boolean shared;
++    }
++
++    private static final ArrayDeque<Entry> LOG = new ArrayDeque<>();
++    private static Entry cur;
++
++    public static synchronized void begin(String name, boolean shared) {
++        cur = new Entry();
++        cur.time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
++        cur.name = name;
++        cur.shared = shared;
++        LOG.addLast(cur);
++        if (LOG.size() > 10) LOG.removeFirst();
++    }
++
++    public static synchronized void stage(String s) { if (cur != null) cur.stage = s; }
++
++    /** Returns the finished entry so a ping can be attached to it later. */
++    public static synchronized Object end(String err) {
++        if (cur != null) cur.outcome = err == null ? "ok" : err;
++        return cur;
++    }
++
++    public static synchronized void setPing(Object entry, String ping) { if (entry != null) ((Entry) entry).ping = ping; }
++
++    public static String pingText(SolinearNet net, String ip) {
++        SolinearNet.Result r = net.call("GET", "/ping?ip=" + ip, null, 3000);
++        if (!r.ok()) return "failed (" + r.code + ")";
++        return "direct=" + r.json.optBoolean("direct") + " ms=" + (r.json.isNull("ms") ? "-" : r.json.optString("ms"))
++                + " relay=" + (r.json.isNull("relay_name") ? "-" : r.json.optString("relay_name"));
++    }
++
++    /** Plain text for support; blocks (network calls), so run it off the main thread. Never includes certs, keys, prefs or auth URLs. */
++    public static String report(Context ctx, SolinearNet net, String ip, String name) {
++        StringBuilder b = new StringBuilder();
++        b.append("Solinear ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
++        b.append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append("), ")
++                .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append("\n\n");
++
++        SolinearNet.Result st = net.call("GET", "/status", null, 5000);
++        b.append("[helper status] http ").append(st.code).append('\n');
++        for (Iterator<String> it = st.json.keys(); it.hasNext(); ) {
++            String k = it.next();
++            Object v = st.json.opt(k);
++            // scalars only, and never anything that looks like a login URL, key or token
++            if (!(v instanceof String || v instanceof Number || v instanceof Boolean)) continue;
++            if (k.toLowerCase(Locale.ROOT).matches(".*(url|auth|key|token|secret).*") || v.toString().contains("://")) continue;
++            b.append(k).append(": ").append(v).append('\n');
++        }
++
++        b.append("\n[host ").append(name).append("]\n");
++        SolinearNet.Result info = net.call("GET", "/peer/" + ip + "/agent/info", null, 8000);
++        b.append("info http ").append(info.code).append('\n');
++        info.json.remove("macs");
++        info.json.remove("screens");
++        if (info.json.length() > 0) b.append(info.json).append('\n');
++        b.append("ping: ").append(pingText(net, ip)).append('\n');
++
++        b.append("\n[connect log, newest last]\n");
++        synchronized (Diag.class) {
++            if (LOG.isEmpty()) b.append("(none)\n");
++            for (Entry e : LOG)
++                b.append(e.time).append(" | ").append(e.name).append(e.shared ? " (shared)" : "").append(" | stage=").append(e.stage)
++                        .append(" | ").append(e.outcome).append(e.ping.isEmpty() ? "" : " | ping " + e.ping).append('\n');
++        }
++
++        JSONArray ev = st.json.optJSONArray("events");
++        if (ev != null && ev.length() > 0) b.append("\n[helper events]\n").append(ev).append('\n');
++        return b.toString();
++    }
++}
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index 09b7570c..7054b632 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -281,4 +281,11 @@
+     <string name="sol_agent_busy">那台電腦正在執行另一項工作。</string>
+     <string name="sol_agent_working">處理中…</string>
+     <string name="sol_agent_lost">連線中斷，重試中…</string>
++    <string name="sol_checking">正在檢查 %1$s…</string>
++    <string name="sol_not_hosting">%1$s 目前沒有開啟主機功能。請在那台電腦上開啟主機功能，或開啟 Solinear。</string>
++    <string name="sol_not_allowed">這個帳號不能使用 %1$s。</string>
++    <string name="sol_guest_ended">你對 %1$s 的訪客權限已結束。</string>
++    <string name="sol_stream_down">%1$s 的串流伺服器沒有在執行。請在 %1$s 上開啟 Solinear 重新啟動。</string>
++    <string name="sol_copy_diag">複製診斷資訊</string>
++    <string name="sol_diag_copied">已複製診斷資訊</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index 4c50cc2a..1429eccc 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -286,4 +286,11 @@
+     <string name="sol_agent_busy">That computer is already running a task.</string>
+     <string name="sol_agent_working">Working…</string>
+     <string name="sol_agent_lost">Connection lost. Trying again…</string>
++    <string name="sol_checking">Checking %1$s…</string>
++    <string name="sol_not_hosting">%1$s isn\'t hosting right now. Turn on hosting there, or open Solinear on it.</string>
++    <string name="sol_not_allowed">This account isn\'t allowed to use %1$s.</string>
++    <string name="sol_guest_ended">Your guest access to %1$s has ended.</string>
++    <string name="sol_stream_down">%1$s\'s streaming server isn\'t running. Open Solinear on %1$s to restart it.</string>
++    <string name="sol_copy_diag">Copy diagnostics</string>
++    <string name="sol_diag_copied">Diagnostics copied</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

@@ -1,11 +1,11 @@
 From 299ba2440a796a62dacaf23efe0f66ca08edf437 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 06:07:00 +0800
-Subject: [PATCH] Solinear: gaming mode drags only move the mouse (no held
- click), tap clicks, adjustable look speed; game pad editor (move, resize,
- add, delete, re-map buttons to keys, mouse buttons or the wheel; sticks to
- WASD, arrows or the mouse); 8-way stick with equal diagonals and a round dead
- zone
+Subject: [PATCH 12/51] Solinear: gaming mode drags only move the mouse (no
+ held click), tap clicks, adjustable look speed; game pad editor (move,
+ resize, add, delete, re-map buttons to keys, mouse buttons or the wheel;
+ sticks to WASD, arrows or the mouse); 8-way stick with equal diagonals and a
+ round dead zone
 
 ---
  .../java/com/solinear/stream/GamePadView.java | 493 +++++++++++++++---

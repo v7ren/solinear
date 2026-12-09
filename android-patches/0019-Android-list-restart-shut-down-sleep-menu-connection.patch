@@ -1,0 +1,1004 @@
+From 75b5dd59893eaa2d5feac74088a1750e44efada3 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 03:32:54 +0800
+Subject: [PATCH 19/51] Android list: restart/shut down/sleep menu, connection
+ and waker state lines, app language (System, English, zh-TW)
+
+---
+ .../java/com/solinear/AdvancedActivity.java   |  26 +-
+ .../java/com/solinear/DevicesActivity.java    | 281 +++++++++++++++---
+ app/src/main/java/com/solinear/Lang.java      |  23 ++
+ .../java/com/solinear/SettingsActivity.java   |  30 +-
+ .../main/java/com/solinear/SettingsPage.java  |   5 +-
+ app/src/main/java/com/solinear/Updater.java   |   7 +-
+ .../main/java/com/solinear/ui/Sliders.java    |   8 +-
+ .../main/res/values-zh-rTW/sol_strings.xml    |  99 ++++++
+ app/src/main/res/values/sol_strings.xml       | 104 +++++++
+ 9 files changed, 505 insertions(+), 78 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/Lang.java
+ create mode 100644 app/src/main/res/values-zh-rTW/sol_strings.xml
+ create mode 100644 app/src/main/res/values/sol_strings.xml
+
+diff --git a/app/src/main/java/com/solinear/AdvancedActivity.java b/app/src/main/java/com/solinear/AdvancedActivity.java
+index 7ace0dc7..f83cad29 100644
+--- a/app/src/main/java/com/solinear/AdvancedActivity.java
++++ b/app/src/main/java/com/solinear/AdvancedActivity.java
+@@ -12,28 +12,28 @@ import com.limelight.preferences.PreferenceConfiguration;
+ public class AdvancedActivity extends SettingsPage {
+     private SharedPreferences moon;
+ 
+-    @Override String title() { return "Advanced"; }
++    @Override String title() { return getString(R.string.sol_advanced); }
+ 
+     @Override
+     void build() {
+         moon = PreferenceManager.getDefaultSharedPreferences(this);
+-        kicker("01 // Video");
+-        choice("Resolution", getResources().getStringArray(R.array.resolution_names), getResources().getStringArray(R.array.resolution_values),
++        kicker(getString(R.string.sol_adv_video));
++        choice(getString(R.string.sol_resolution), getResources().getStringArray(R.array.resolution_names), getResources().getStringArray(R.array.resolution_values),
+                 moon.getString("list_resolution", "1280x720"), v -> { put("list_resolution", v); resetBitrate(); });
+-        choice("Frame rate", getResources().getStringArray(R.array.fps_names), getResources().getStringArray(R.array.fps_values),
++        choice(getString(R.string.sol_frame_rate), getResources().getStringArray(R.array.fps_names), getResources().getStringArray(R.array.fps_values),
+                 moon.getString("list_fps", "60"), v -> { put("list_fps", v); resetBitrate(); });
+-        choice("Codec", getResources().getStringArray(R.array.video_format_names), getResources().getStringArray(R.array.video_format_values),
++        choice(getString(R.string.sol_codec), getResources().getStringArray(R.array.video_format_names), getResources().getStringArray(R.array.video_format_values),
+                 moon.getString("video_format", "auto"), v -> put("video_format", v));
+-        toggle("HDR", moon.getBoolean("checkbox_enable_hdr", false), on -> moon.edit().putBoolean("checkbox_enable_hdr", on).apply());
+-        kicker("02 // Audio & input");
+-        choice("Audio", getResources().getStringArray(R.array.audio_config_names), getResources().getStringArray(R.array.audio_config_values),
++        toggle(getString(R.string.sol_hdr), moon.getBoolean("checkbox_enable_hdr", false), on -> moon.edit().putBoolean("checkbox_enable_hdr", on).apply());
++        kicker(getString(R.string.sol_adv_audio));
++        choice(getString(R.string.sol_audio), getResources().getStringArray(R.array.audio_config_names), getResources().getStringArray(R.array.audio_config_values),
+                 moon.getString("list_audio_config", "2"), v -> put("list_audio_config", v));
+-        toggle("Play audio on host", moon.getBoolean("checkbox_host_audio", false), on -> moon.edit().putBoolean("checkbox_host_audio", on).apply());
+-        choice("Frame pacing", getResources().getStringArray(R.array.video_frame_pacing_names), getResources().getStringArray(R.array.video_frame_pacing_values),
++        toggle(getString(R.string.sol_host_audio), moon.getBoolean("checkbox_host_audio", false), on -> moon.edit().putBoolean("checkbox_host_audio", on).apply());
++        choice(getString(R.string.sol_frame_pacing), getResources().getStringArray(R.array.video_frame_pacing_names), getResources().getStringArray(R.array.video_frame_pacing_values),
+                 moon.getString("frame_pacing", "latency"), v -> put("frame_pacing", v));
+-        kicker("03 // Other");
+-        row("Moonlight PCs", "›", () -> startActivity(new Intent(this, PcView.class)));
+-        row("Reset to defaults", "", () -> {
++        kicker(getString(R.string.sol_adv_other));
++        row(getString(R.string.sol_moonlight_pcs), "›", () -> startActivity(new Intent(this, PcView.class)));
++        row(getString(R.string.sol_reset_defaults), "", () -> {
+             PreferenceConfiguration.resetStreamingSettings(this);
+             moon.edit().remove("list_audio_config").remove("checkbox_host_audio").remove("frame_pacing").apply();
+             page.removeAllViews();
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index c884dd94..af0a1394 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -1,6 +1,7 @@
+ package com.solinear;
+ 
+ import android.app.Activity;
++import android.app.AlertDialog;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
+@@ -41,7 +42,11 @@ import java.net.URL;
+ import java.security.cert.CertificateFactory;
+ import java.security.cert.X509Certificate;
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.atomic.AtomicBoolean;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+@@ -57,9 +62,25 @@ public class DevicesActivity extends Activity {
+     private static class Device {
+         String ip, name, os;
+         boolean asleep, wakeable; // offline but known; a waker is online to wake it
++        boolean sleepOk, direct; // host can sleep (/info "sleep":1); path from /status
++        String relay = "";       // relay name from /status, only while relayed
+         @Override public String toString() { return name + "  (" + os + ")"; }
+     }
+ 
++    /** Latest /ping per host: path and round trip. */
++    private static class Conn { boolean direct; String relay = ""; int ms; }
++    /** A restart / shut down / sleep sent from this list, shown on the row until the host has gone down (and, for restart, answered again). */
++    private static class Pending { int text; boolean restart, down; long start = System.currentTimeMillis(); }
++    private static class Waker { int ver; long probed; }
++    private static class WState { String state; long secs, at; }
++    private final Map<String, Conn> conns = new ConcurrentHashMap<>();
++    private final Map<String, Boolean> pinging = new ConcurrentHashMap<>();
++    private final Map<String, Pending> pending = new ConcurrentHashMap<>();
++    private final Map<String, Waker> wakers = new ConcurrentHashMap<>();
++    private volatile Map<String, WState> wakerStates = new HashMap<>(); // by host tailnet ip, from the waker's `state`
++    private final AtomicBoolean wakerBusy = new AtomicBoolean();
++    private String lang;
++
+     private final Handler ui = new Handler(Looper.getMainLooper());
+     private final SolinearNet net = SolinearNet.get();
+     private ArrayAdapter<Device> adapter;
+@@ -78,9 +99,13 @@ public class DevicesActivity extends Activity {
+     private static final String[] SPIN = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇"};
+     private volatile boolean visible, polling, working;
+ 
++    @Override
++    protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
++
+     @Override
+     protected void onCreate(Bundle b) {
+         super.onCreate(b);
++        lang = Lang.get(this);
+         getWindow().setStatusBarColor(Sol.BG);
+         getWindow().setNavigationBarColor(Sol.BG);
+         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Sol.BG));
+@@ -99,11 +124,11 @@ public class DevicesActivity extends Activity {
+         top.addView(word, new LinearLayout.LayoutParams(0, -2, 1f));
+         TextView refresh = Sol.text(this, "↻", 22, Sol.TEXT, false);
+         refresh.setGravity(Gravity.CENTER);
+-        refresh.setContentDescription("Refresh");
++        refresh.setContentDescription(getString(R.string.sol_refresh));
+         refresh.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
+         refresh.setOnClickListener(v -> {
+             if (working) return;
+-            header.setText("Refreshing...");
++            header.setText(R.string.sol_refreshing);
+             bg(this::refresh);
+         });
+         LinearLayout.LayoutParams rfl = new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 44));
+@@ -111,7 +136,7 @@ public class DevicesActivity extends Activity {
+         top.addView(refresh, rfl);
+         TextView gear = Sol.text(this, "⚙", 22, Sol.TEXT, false);
+         gear.setGravity(Gravity.CENTER);
+-        gear.setContentDescription("Settings");
++        gear.setContentDescription(getString(R.string.sol_settings));
+         gear.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
+         gear.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+         top.addView(gear, new LinearLayout.LayoutParams(rfl));
+@@ -121,22 +146,22 @@ public class DevicesActivity extends Activity {
+         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, Sol.dp(this, 1));
+         rlp.setMargins(0, Sol.dp(this, 12), 0, Sol.dp(this, 16));
+         root.addView(rule, rlp);
+-        root.addView(Sol.kicker(this, "01 // Your devices"));
++        root.addView(Sol.kicker(this, getString(R.string.sol_kicker_devices)));
+ 
+-        header = Sol.text(this, "Starting...", 12, Sol.MUTED, false);
++        header = Sol.text(this, getString(R.string.sol_starting), 12, Sol.MUTED, false);
+         header.setPadding(0, Sol.dp(this, 4), 0, Sol.dp(this, 14));
+-        signIn = Sol.primaryButton(this, "Sign in");
++        signIn = Sol.primaryButton(this, getString(R.string.sol_sign_in));
+         signIn.setVisibility(View.GONE);
+         signIn.setOnClickListener(v -> bg(() -> {
+             String url = net.call("POST", "/login", new JSONObject(), 15000).json.optString("auth_url", "");
+-            if (url.isEmpty()) toast("Could not start sign-in.");
++            if (url.isEmpty()) toast(getString(R.string.sol_signin_fail));
+             else ui.post(() -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))));
+         }));
+         statusLine = Sol.text(this, "", 12, Sol.TEXT, false);
+         statusLine.setPadding(Sol.dp(this, 12), Sol.dp(this, 10), Sol.dp(this, 12), Sol.dp(this, 10));
+         statusLine.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
+         statusLine.setVisibility(View.GONE);
+-        empty = Sol.text(this, "No PCs online. Turn on hosting in Solinear on your PC.", 12, Sol.MUTED, false);
++        empty = Sol.text(this, getString(R.string.sol_empty), 12, Sol.MUTED, false);
+         empty.setVisibility(View.GONE);
+         ListView list = new ListView(this);
+         list.setDivider(new android.graphics.drawable.ColorDrawable(0));
+@@ -152,17 +177,34 @@ public class DevicesActivity extends Activity {
+                 row.setPadding(Sol.dp(c, 14), Sol.dp(c, 16), Sol.dp(c, 14), Sol.dp(c, 16));
+                 row.setBackground(Sol.pressable(c, Sol.SURFACE, Sol.PRESSED, Sol.BORDER));
+                 row.addView(Sol.dot(c, d.asleep ? Sol.DIM : Sol.RED));
++                LinearLayout col = new LinearLayout(c);
++                col.setOrientation(LinearLayout.VERTICAL);
+                 TextView name = Sol.text(c, d.name, 14, Sol.TEXT, true);
+                 name.setSingleLine();
+                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
++                col.addView(name);
++                String sub = subtitle(d);
++                if (sub != null) {
++                    TextView st = Sol.text(c, sub, 10, Sol.MUTED, false);
++                    st.setSingleLine();
++                    st.setEllipsize(android.text.TextUtils.TruncateAt.END);
++                    col.addView(st);
++                }
+                 LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, -2, 1f);
+                 nlp.setMargins(Sol.dp(c, 12), 0, Sol.dp(c, 12), 0);
+-                row.addView(name, nlp);
++                row.addView(col, nlp);
+                 String os = d.os == null ? "" : d.os.toLowerCase();
+                 String osTag = os.startsWith("win") ? "Windows" : os.startsWith("mac") || os.startsWith("darwin") ? "Mac" : os;
+                 if (!osTag.isEmpty()) row.addView(Sol.tag(c, osTag, false));
+-                if (d.asleep) row.addView(Sol.tag(c, "Asleep", false));
+-                TextView chev = d.wakeable ? Sol.text(c, "WAKE", 12, Sol.TEXT, true)
++                if (d.asleep && sub == null) row.addView(Sol.tag(c, getString(R.string.sol_asleep), false));
++                if (!d.asleep) {
++                    TextView more = Sol.text(c, "⋮", 20, Sol.MUTED, false);
++                    more.setContentDescription(getString(R.string.sol_more));
++                    more.setPadding(Sol.dp(c, 10), Sol.dp(c, 6), Sol.dp(c, 6), Sol.dp(c, 6));
++                    more.setOnClickListener(x -> menu(d));
++                    row.addView(more);
++                }
++                TextView chev = d.wakeable ? Sol.text(c, getString(R.string.sol_wake).toUpperCase(), 12, Sol.TEXT, true)
+                         : Sol.text(c, d.asleep ? "" : "›", 20, Sol.DIM, false);
+                 chev.setPadding(Sol.dp(c, 12), 0, 0, 0);
+                 row.addView(chev);
+@@ -174,7 +216,13 @@ public class DevicesActivity extends Activity {
+             Device d = adapter.getItem(i);
+             if (!d.asleep) connect(d);
+             else if (d.wakeable) wake(d);
+-            else toast(d.name + " is asleep. A Solinear Waker at home can wake it.");
++            else toast(getString(R.string.sol_asleep_toast, d.name));
++        });
++        list.setOnItemLongClickListener((a, v, i, id) -> {
++            Device d = adapter.getItem(i);
++            if (d.asleep) return false;
++            menu(d);
++            return true;
+         });
+         root.addView(header);
+         root.addView(signIn);
+@@ -182,7 +230,7 @@ public class DevicesActivity extends Activity {
+         root.addView(empty);
+         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
+         // AppTheme has no action bar, so no overflow menu: use plain buttons.
+-        signOut = Sol.outlineButton(this, "Sign out");
++        signOut = Sol.outlineButton(this, getString(R.string.sol_sign_out));
+         signOut.setVisibility(View.GONE);
+         signOut.setOnClickListener(v -> bg(() -> net.call("POST", "/logout", new JSONObject(), 15000)));
+         root.addView(buildStrip(), new LinearLayout.LayoutParams(-1, -2));
+@@ -208,7 +256,7 @@ public class DevicesActivity extends Activity {
+             try {
+                 net.start(this);
+             } catch (Exception e) {
+-                ui.post(() -> header.setText("Network failed to start: " + e.getMessage()));
++                ui.post(() -> header.setText(getString(R.string.sol_net_fail, e.getMessage())));
+             }
+         });
+     }
+@@ -216,6 +264,7 @@ public class DevicesActivity extends Activity {
+     @Override
+     protected void onResume() {
+         super.onResume();
++        if (!Lang.get(this).equals(lang)) { recreate(); return; } // language changed in Settings
+         visible = true;
+         if (!updBusy) Updater.check(this, (build, url) -> {
+             if (build == dismissedBuild) return;
+@@ -252,10 +301,10 @@ public class DevicesActivity extends Activity {
+         text.addView(stripTitle);
+         text.addView(stripSub);
+         l1.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+-        stripBtn = Sol.primaryButton(this, "Update");
++        stripBtn = Sol.primaryButton(this, getString(R.string.sol_update));
+         l1.addView(stripBtn);
+         TextView later = Sol.text(this, "✕", 14, Sol.MUTED, false);
+-        later.setContentDescription("Later");
++        later.setContentDescription(getString(R.string.sol_later));
+         later.setPadding(Sol.dp(this, 12), Sol.dp(this, 8), Sol.dp(this, 4), Sol.dp(this, 8));
+         later.setOnClickListener(v -> { dismissedBuild = updBuild; strip.setVisibility(View.GONE); });
+         l1.addView(later);
+@@ -286,14 +335,14 @@ public class DevicesActivity extends Activity {
+ 
+     private void stripAvailable() {
+         updBusy = updInstalling = false;
+-        stripState("Build " + updBuild + " is ready", "You have build " + com.limelight.BuildConfig.SOLINEAR_BUILD + " · What's new", "Update", false, false);
++        stripState(getString(R.string.sol_build_ready, updBuild), getString(R.string.sol_you_have, com.limelight.BuildConfig.SOLINEAR_BUILD), getString(R.string.sol_update), false, false);
+         stripSub.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Updater.NOTES))));
+         stripBtn.setOnClickListener(v -> startUpdate());
+     }
+ 
+     private void startUpdate() {
+         updBusy = true;
+-        stripState("Downloading build " + updBuild, "0%", "", false, true);
++        stripState(getString(R.string.sol_downloading, updBuild), "0%", "", false, true);
+         stripProgress.setIndeterminate(true);
+         Updater.install(this, updUrl, new Updater.ProgressCallback() {
+             @Override public void progress(long bytes, long total) {
+@@ -302,11 +351,11 @@ public class DevicesActivity extends Activity {
+             }
+             @Override public void installing() {
+                 updInstalling = true;
+-                stripState("Installing build " + updBuild, "Confirm in the Android installer", "", false, false);
++                stripState(getString(R.string.sol_installing, updBuild), getString(R.string.sol_confirm_installer), "", false, false);
+             }
+             @Override public void error(String message) {
+                 updBusy = false;
+-                stripState("Update failed", message, "Retry", true, false);
++                stripState(getString(R.string.sol_upd_failed), message, getString(R.string.sol_retry), true, false);
+                 stripBtn.setOnClickListener(v -> startUpdate());
+             }
+         });
+@@ -351,6 +400,9 @@ public class DevicesActivity extends Activity {
+                     d.ip = ip;
+                     d.name = ir.json.optString("name", pr.optString("name", ip));
+                     d.os = ir.json.optString("os", pr.optString("os", ""));
++                    d.sleepOk = ir.json.optInt("sleep", 0) == 1 || ir.json.optBoolean("sleep");
++                    d.direct = pr.optBoolean("direct");
++                    d.relay = pr.isNull("relay_name") ? "" : pr.optString("relay_name", "");
+                     JSONArray macs = ir.json.optJSONArray("macs");
+                     if (macs != null && macs.length() > 0) { // remembered, to wake it once it sleeps
+                         prefs().edit().putString("wake_" + ip, new JSONObject().put("name", d.name).put("os", d.os)
+@@ -367,9 +419,10 @@ public class DevicesActivity extends Activity {
+             }
+             pool.shutdown();
+             boolean waker = false;
++            String wakerIp = null;
+             for (int i = 0; peers != null && i < peers.length(); i++) {
+                 JSONObject pr = peers.optJSONObject(i);
+-                if (pr != null && pr.optBoolean("online") && pr.optString("name").startsWith(WAKER)) waker = true;
++                if (pr != null && pr.optBoolean("online") && pr.optString("name").startsWith(WAKER)) { waker = true; wakerIp = pr.optString("ip"); }
+             }
+             // known PCs that don't answer are asleep: Tailscale still calls a PC online for minutes after it sleeps
+             for (int i = 0; peers != null && i < peers.length(); i++) {
+@@ -388,18 +441,162 @@ public class DevicesActivity extends Activity {
+                 d.wakeable = waker;
+                 found.add(d);
+             }
++            for (Device f : found) if (!f.asleep) ping(f.ip);
++            if (wakerIp != null) pollWaker(wakerIp);
++            trackPending(found);
+         }
+         ui.post(() -> {
+             signIn.setVisibility(state.equals("NeedsLogin") ? View.VISIBLE : View.GONE);
+             signOut.setVisibility(state.equals("Running") ? View.VISIBLE : View.GONE);
+-            header.setText(state.equals("Running") ? "Signed in as " + login
+-                    : state.equals("NeedsLogin") ? "Sign in to see your PCs" : "Starting...");
++            header.setText(state.equals("Running") ? getString(R.string.sol_signed_in_as, login)
++                    : state.equals("NeedsLogin") ? getString(R.string.sol_sign_in_to_see) : getString(R.string.sol_starting));
+             adapter.clear();
+             adapter.addAll(found);
+             empty.setVisibility(state.equals("Running") && found.isEmpty() ? View.VISIBLE : View.GONE);
+         });
+     }
+ 
++    // ---- connection line (item 16), waker state (item 15), host menu (item 14) ----
++
++    /** One /ping per online host per refresh, off the refresh thread; the row shows the answer when it lands. */
++    private void ping(String ip) {
++        if (pinging.put(ip, true) != null) return;
++        bg(() -> {
++            try {
++                SolinearNet.Result r = net.call("GET", "/ping?ip=" + ip, null, 8000);
++                if (r.ok() && r.json.has("ms") && !r.json.isNull("ms")) {
++                    Conn c = new Conn();
++                    c.direct = r.json.optBoolean("direct");
++                    c.relay = r.json.isNull("relay_name") ? "" : r.json.optString("relay_name", "");
++                    c.ms = (int) Math.round(r.json.optDouble("ms"));
++                    conns.put(ip, c);
++                } else conns.remove(ip);
++            } finally { pinging.remove(ip); }
++            ui.post(adapter::notifyDataSetChanged);
++        });
++    }
++
++    /** "Direct · 14 ms" / "Relayed through Hong Kong · 180 ms"; null while the path is unknown. */
++    private String connLine(Device d) {
++        Conn c = conns.get(d.ip);
++        boolean direct = c != null ? c.direct : d.direct;
++        String relay = c != null && !c.relay.isEmpty() ? c.relay : d.relay;
++        String path = direct ? getString(R.string.sol_direct)
++                : !relay.isEmpty() ? getString(R.string.sol_relayed_via, relay)
++                : c != null ? getString(R.string.sol_relayed) : null;
++        return path != null && c != null ? path + " · " + getString(R.string.sol_ms, c.ms) : path;
++    }
++
++    private String subtitle(Device d) {
++        Pending p = pending.get(d.ip);
++        if (p != null) return getString(p.text);
++        return d.asleep ? wakerLine(d) : connLine(d);
++    }
++
++    private String wakerLine(Device d) {
++        WState w = wakerStates.get(d.ip);
++        if (w == null) return null;
++        switch (w.state) {
++            case "sleep": return getString(R.string.sol_st_asleep, age(w.secs + (System.currentTimeMillis() - w.at) / 1000));
++            case "off": return getString(R.string.sol_st_off);
++            case "on": case "quiet": return getString(R.string.sol_st_on);
++            case "gone": return getString(R.string.sol_st_gone);
++            default: return null;
++        }
++    }
++
++    private String age(long s) {
++        return s < 3600 ? getString(R.string.sol_age_min, (int) Math.max(1, s / 60))
++                : s < 86400 ? getString(R.string.sol_age_h, (int) (s / 3600)) : getString(R.string.sol_age_d, (int) (s / 86400));
++    }
++
++    private String udp(String ip, String data) {
++        try {
++            SolinearNet.Result r = net.call("POST", "/udp", new JSONObject().put("ip", ip).put("port", 9).put("data", data), 25000);
++            return r.ok() ? r.json.optString("reply", null) : null;
++        } catch (Exception e) { return null; }
++    }
++
++    /** A waker that answers `ping` with version 2 or more also answers `state`; asked once per refresh (never blocks it). Older wakers: nothing changes. */
++    private void pollWaker(String ip) {
++        if (!wakerBusy.compareAndSet(false, true)) return;
++        bg(() -> {
++            try {
++                Waker w = wakers.get(ip);
++                if (w == null || (w.ver < 2 && System.currentTimeMillis() - w.probed > 300000)) {
++                    String r = udp(ip, "ping");
++                    if (r == null) return;
++                    w = new Waker();
++                    w.probed = System.currentTimeMillis();
++                    if (r.startsWith(WAKER)) try { w.ver = Integer.parseInt(r.substring(WAKER.length()).trim()); } catch (NumberFormatException ignored) { }
++                    wakers.put(ip, w);
++                }
++                if (w.ver < 2) return;
++                String r = udp(ip, "state");
++                if (r == null) return;
++                Map<String, WState> m = new HashMap<>();
++                for (String line : r.split("\n")) { // <tailnet-ip> <on|sleep|off|quiet|gone> <seconds> [arp=..]
++                    String[] t = line.trim().split(" ");
++                    if (t.length < 3) continue;
++                    try {
++                        WState st = new WState();
++                        st.state = t[1];
++                        st.secs = Long.parseLong(t[2]);
++                        st.at = System.currentTimeMillis();
++                        m.put(t[0], st);
++                    } catch (NumberFormatException ignored) { }
++                }
++                wakerStates = m;
++                ui.post(adapter::notifyDataSetChanged);
++            } finally { wakerBusy.set(false); }
++        });
++    }
++
++    private void menu(Device d) {
++        List<Integer> acts = new ArrayList<>();
++        acts.add(R.string.sol_restart);
++        acts.add(R.string.sol_shut_down);
++        if (d.sleepOk) acts.add(R.string.sol_sleep);
++        String[] names = new String[acts.size()];
++        for (int i = 0; i < names.length; i++) names[i] = getString(acts.get(i));
++        new AlertDialog.Builder(this).setTitle(d.name).setItems(names, (dlg, i) -> {
++            int a = acts.get(i);
++            int msg = a == R.string.sol_restart ? R.string.sol_confirm_restart
++                    : a == R.string.sol_shut_down ? R.string.sol_confirm_shutdown : R.string.sol_confirm_sleep;
++            new AlertDialog.Builder(this).setMessage(getString(msg, d.name))
++                    .setPositiveButton(R.string.sol_yes, (x, w) -> hostAction(d, a))
++                    .setNegativeButton(R.string.sol_cancel, null).show();
++        }).show();
++    }
++
++    /** Same call as StreamControls.hostAction. */
++    private void hostAction(Device d, int label) {
++        String action = label == R.string.sol_restart ? "restart" : label == R.string.sol_shut_down ? "shutdown" : "sleep";
++        bg(() -> {
++            try {
++                SolinearNet.Result r = net.call("POST", "/peer/" + d.ip + "/agent/action", new JSONObject().put("action", action), 10000);
++                if (!r.ok()) { toast(getString(R.string.sol_failed_code, r.code)); return; }
++                Pending p = new Pending();
++                p.restart = action.equals("restart");
++                p.text = p.restart ? R.string.sol_restarting : action.equals("sleep") ? R.string.sol_going_sleep : R.string.sol_shutting_down;
++                pending.put(d.ip, p);
++                ui.post(adapter::notifyDataSetChanged);
++            } catch (Exception e) { toast(getString(R.string.sol_failed, e.getMessage())); }
++        });
++    }
++
++    /** Drops a row's "Restarting..." once the host went down and (restart only) answers again; never after 3 minutes. */
++    private void trackPending(List<Device> found) {
++        for (Map.Entry<String, Pending> e : pending.entrySet()) {
++            Pending p = e.getValue();
++            boolean down = true;
++            for (Device f : found) if (f.ip.equals(e.getKey())) down = f.asleep;
++            boolean wasDown = p.down;
++            p.down |= down;
++            if (System.currentTimeMillis() - p.start > 180000 || (p.restart ? wasDown && !down : p.down)) pending.remove(e.getKey());
++        }
++    }
++
+     private SharedPreferences prefs() { return getSharedPreferences("solinear", MODE_PRIVATE); }
+ 
+     private JSONObject saved(String ip) {
+@@ -411,7 +608,7 @@ public class DevicesActivity extends Activity {
+     private void wake(Device d) {
+         if (working) return;
+         working = true;
+-        setBusy("Waking " + d.name + " (can take a minute)...");
++        setBusy(getString(R.string.sol_waking, d.name));
+         bg(() -> {
+             String msg = wakeAndWait(d);
+             ui.post(() -> { setBusy(null); working = false; });
+@@ -429,20 +626,16 @@ public class DevicesActivity extends Activity {
+             JSONObject pr = peers.optJSONObject(i);
+             if (pr == null || !pr.optBoolean("online") || !pr.optString("name").startsWith(WAKER)) continue;
+             for (int m = 0; m < macs.length(); m++) {
+-                try {
+-                    SolinearNet.Result r = net.call("POST", "/udp", new JSONObject().put("ip", pr.optString("ip"))
+-                            .put("port", 9).put("data", ("wake " + macs.optString(m) + " " + d.name).trim()), 25000);
+-                    String reply = r.json.optString("reply");
+-                    if (reply.equals("ok") || reply.equals("busy")) sent++;
+-                } catch (Exception ignored) { }
++                String reply = udp(pr.optString("ip"), ("wake " + macs.optString(m) + " " + d.name).trim());
++                if ("ok".equals(reply) || "busy".equals(reply)) sent++;
+             }
+         }
+-        if (sent == 0) return "The waker didn't answer.";
++        if (sent == 0) return getString(R.string.sol_waker_silent);
+         for (long end = System.currentTimeMillis() + 120000; System.currentTimeMillis() < end; ) {
+             try { Thread.sleep(3000); } catch (InterruptedException e) { break; }
+-            if (net.call("GET", "/peer/" + d.ip + "/agent/info", null, 3000).ok()) return d.name + " is awake.";
++            if (net.call("GET", "/peer/" + d.ip + "/agent/info", null, 3000).ok()) return getString(R.string.sol_awake, d.name);
+         }
+-        return "Sent the wake signal, but " + d.name + " didn't come online. Is Wake-on-LAN on, and the PC on a network cable?";
++        return getString(R.string.sol_wake_timeout, d.name);
+     }
+ 
+     // ---- connect, pair, stream ----
+@@ -450,13 +643,13 @@ public class DevicesActivity extends Activity {
+     private void connect(Device d) {
+         if (working) return;
+         working = true;
+-        setBusy("Connecting to " + d.name + "...");
++        setBusy(getString(R.string.sol_connecting, d.name));
+         bg(() -> {
+             String err;
+             try {
+                 err = run(d);
+             } catch (Exception e) {
+-                err = "Failed: " + e;
++                err = getString(R.string.sol_failed, e.toString());
+             }
+             ui.post(() -> {
+                 setBusy(null);
+@@ -491,14 +684,14 @@ public class DevicesActivity extends Activity {
+         String certKey = "cert_" + d.ip; // shortcut: keyed by tailnet ip; a re-imaged host just re-pairs
+ 
+         if (!net.call("POST", "/connect", new JSONObject().put("ip", d.ip), 15000).ok())
+-            return "Could not connect to " + d.name + ".";
+-        if (!waitForServer(20)) return d.name + " is not answering. Is hosting on?";
++            return getString(R.string.sol_connect_fail, d.name);
++        if (!waitForServer(20)) return getString(R.string.sol_not_answering, d.name);
+ 
+         X509Certificate cert = loadCert(prefs.getString(certKey, null));
+         NvHTTP http = newHttp(cert);
+         String info = http.getServerInfo(true);
+         if (http.getPairState(info) != PairingManager.PairState.PAIRED) {
+-            status("Pairing...");
++            status(getString(R.string.sol_pairing));
+             String perr = pair(http, info, d);
+             if (perr != null) return perr;
+             cert = http.getPairingManager().getPairedCert();
+@@ -508,11 +701,11 @@ public class DevicesActivity extends Activity {
+             info = http.getServerInfo(true);
+         }
+ 
+-        status("Granting permissions...");
++        status(getString(R.string.sol_granting));
+         SolinearNet.Result k = net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
+         if (k.ok() && k.json.optBoolean("restarted")) {
+             Thread.sleep(1000);
+-            if (!waitForServer(20)) return "The host's streaming server did not come back.";
++            if (!waitForServer(20)) return getString(R.string.sol_server_no_return);
+             info = http.getServerInfo(true);
+         }
+ 
+@@ -521,7 +714,7 @@ public class DevicesActivity extends Activity {
+         for (NvApp a : http.getAppList()) {
+             if (app == null || a.getAppName().equals("Desktop")) app = a;
+         }
+-        if (app == null) return "That PC has no apps to stream.";
++        if (app == null) return getString(R.string.sol_no_apps);
+ 
+         Intent i = new Intent(this, Game.class);
+         i.putExtra(Game.EXTRA_HOST, "::1");
+@@ -553,7 +746,7 @@ public class DevicesActivity extends Activity {
+             while (!entered && !f.isDone() && System.currentTimeMillis() < end) {
+                 SolinearNet.Result r = net.call("POST", "/peer/" + d.ip + "/agent/pair", body, 30000);
+                 if (r.code == 403) {
+-                    err = "That PC belongs to a different account.";
++                    err = getString(R.string.sol_other_account);
+                     break;
+                 }
+                 entered = r.ok() && r.json.optBoolean("status");
+@@ -561,10 +754,10 @@ public class DevicesActivity extends Activity {
+             }
+             if (err == null) {
+                 PairingManager.PairState st = f.get(30, TimeUnit.SECONDS);
+-                if (st != PairingManager.PairState.PAIRED) err = "Pairing failed (" + st + ").";
++                if (st != PairingManager.PairState.PAIRED) err = getString(R.string.sol_pair_failed_state, String.valueOf(st));
+             }
+         } catch (Exception e) {
+-            err = "Pairing failed: " + e.getMessage();
++            err = getString(R.string.sol_pair_failed, e.getMessage());
+         } finally {
+             f.cancel(true);
+             ex.shutdownNow();
+diff --git a/app/src/main/java/com/solinear/Lang.java b/app/src/main/java/com/solinear/Lang.java
+new file mode 100644
+index 00000000..e2649116
+--- /dev/null
++++ b/app/src/main/java/com/solinear/Lang.java
+@@ -0,0 +1,23 @@
++package com.solinear;
++
++import android.content.Context;
++import android.content.res.Configuration;
++
++import java.util.Locale;
++
++/** App language: "" follows the phone, else a language tag ("en", "zh-TW"). No AppCompat, so each Solinear activity wraps its base context. */
++final class Lang {
++    private Lang() { }
++
++    static final String[] TAGS = {"", "en", "zh-TW"};
++
++    static String get(Context c) { return c.getSharedPreferences("solinear", Context.MODE_PRIVATE).getString("lang", ""); }
++
++    static Context wrap(Context base) {
++        String tag = get(base);
++        if (tag.isEmpty()) return base;
++        Configuration cfg = new Configuration(base.getResources().getConfiguration());
++        cfg.setLocale(Locale.forLanguageTag(tag));
++        return base.createConfigurationContext(cfg);
++    }
++}
+diff --git a/app/src/main/java/com/solinear/SettingsActivity.java b/app/src/main/java/com/solinear/SettingsActivity.java
+index 86c30c7b..e4277b1e 100644
+--- a/app/src/main/java/com/solinear/SettingsActivity.java
++++ b/app/src/main/java/com/solinear/SettingsActivity.java
+@@ -3,31 +3,35 @@ package com.solinear;
+ import android.app.AlertDialog;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
+-import android.widget.Toast;
+ 
+ import com.limelight.BuildConfig;
++import com.limelight.R;
+ import com.solinear.ui.Sliders;
+ 
+ /** Solinear's own options. Moonlight's are on the Advanced page. */
+ public class SettingsActivity extends SettingsPage {
+-    @Override String title() { return "Settings"; }
++    @Override String title() { return getString(R.string.sol_settings); }
+ 
+     @Override
+     void build() {
+         SharedPreferences sp = getSharedPreferences("solinear", MODE_PRIVATE);
+-        kicker("01 // Stream");
+-        page.addView(Sliders.bitrate(this, "Quality"));
++        kicker(getString(R.string.sol_kicker_stream));
++        page.addView(Sliders.bitrate(this, getString(R.string.sol_quality)));
+         page.addView(Sliders.dragSpeed(this));
+-        kicker("02 // Privacy on the host");
++        kicker(getString(R.string.sol_kicker_privacy));
+         // shortcut: only saved for now; the host does not act on these yet
+-        toggle("Black out its screens", sp.getBoolean("privacy_blackout", false), on -> sp.edit().putBoolean("privacy_blackout", on).apply());
+-        toggle("Lock when I leave", sp.getBoolean("privacy_lock", false), on -> sp.edit().putBoolean("privacy_lock", on).apply());
+-        kicker("03 // App");
+-        row("Language", "System ›", () -> Toast.makeText(this, "More languages are coming.", Toast.LENGTH_SHORT).show());
+-        row("Advanced", "›", () -> startActivity(new Intent(this, AdvancedActivity.class)));
+-        row("About · build " + BuildConfig.SOLINEAR_BUILD, "›", () ->
++        toggle(getString(R.string.sol_blackout), sp.getBoolean("privacy_blackout", false), on -> sp.edit().putBoolean("privacy_blackout", on).apply());
++        toggle(getString(R.string.sol_lock_leave), sp.getBoolean("privacy_lock", false), on -> sp.edit().putBoolean("privacy_lock", on).apply());
++        kicker(getString(R.string.sol_kicker_app));
++        String[] langs = {getString(R.string.sol_lang_system), "English", "繁體中文"};
++        choice(getString(R.string.sol_language), langs, Lang.TAGS, Lang.get(this), v -> {
++            sp.edit().putString("lang", v).apply();
++            recreate();
++        });
++        row(getString(R.string.sol_advanced), "›", () -> startActivity(new Intent(this, AdvancedActivity.class)));
++        row(getString(R.string.sol_about, String.valueOf(BuildConfig.SOLINEAR_BUILD)), "›", () ->
+                 new AlertDialog.Builder(this).setTitle("Solinear")
+-                        .setMessage("Build " + BuildConfig.SOLINEAR_BUILD + "\n" + BuildConfig.VERSION_NAME)
+-                        .setPositiveButton("OK", null).show());
++                        .setMessage(getString(R.string.sol_build_line, String.valueOf(BuildConfig.SOLINEAR_BUILD)) + "\n" + BuildConfig.VERSION_NAME)
++                        .setPositiveButton(R.string.sol_ok, null).show());
+     }
+ }
+diff --git a/app/src/main/java/com/solinear/SettingsPage.java b/app/src/main/java/com/solinear/SettingsPage.java
+index 05c2fc21..e81f8930 100644
+--- a/app/src/main/java/com/solinear/SettingsPage.java
++++ b/app/src/main/java/com/solinear/SettingsPage.java
+@@ -20,6 +20,9 @@ import java.util.function.Consumer;
+ abstract class SettingsPage extends Activity {
+     protected LinearLayout page;
+ 
++    @Override
++    protected void attachBaseContext(android.content.Context base) { super.attachBaseContext(Lang.wrap(base)); }
++
+     abstract String title();
+ 
+     /** Adds the page's rows; called again after a reset. */
+@@ -39,7 +42,7 @@ abstract class SettingsPage extends Activity {
+         top.setGravity(Gravity.CENTER_VERTICAL);
+         TextView back = Sol.text(this, "‹", 24, Sol.TEXT, false);
+         back.setGravity(Gravity.CENTER);
+-        back.setContentDescription("Back");
++        back.setContentDescription(getString(com.limelight.R.string.sol_back));
+         back.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
+         back.setOnClickListener(v -> finish());
+         top.addView(back, new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 44)));
+diff --git a/app/src/main/java/com/solinear/Updater.java b/app/src/main/java/com/solinear/Updater.java
+index f2fd2de0..40dc10ab 100644
+--- a/app/src/main/java/com/solinear/Updater.java
++++ b/app/src/main/java/com/solinear/Updater.java
+@@ -13,6 +13,7 @@ import android.os.Looper;
+ import android.provider.Settings;
+ 
+ import com.limelight.BuildConfig;
++import com.limelight.R;
+ 
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+@@ -90,10 +91,10 @@ public class Updater {
+ 
+     /** Downloads the apk and hands it to the system installer. Errors, including "allow installs first", go to cb.error. */
+     public static void install(Activity activity, String url, ProgressCallback cb) {
+-        if (!url.startsWith("https://github.com/")) { cb.error("Not a GitHub download."); return; }
++        if (!url.startsWith("https://github.com/")) { cb.error(activity.getString(R.string.sol_upd_not_github)); return; }
+         if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+             activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())));
+-            cb.error("Allow installing from Solinear, then update again.");
++            cb.error(activity.getString(R.string.sol_upd_allow));
+             return;
+         }
+         final Context app = activity.getApplicationContext();
+@@ -119,7 +120,7 @@ public class Updater {
+                 commit(app, f);
+             } catch (Exception e) {
+                 f.delete();
+-                MAIN.post(() -> cb.error("Update failed: " + e.getMessage()));
++                MAIN.post(() -> cb.error(activity.getString(R.string.sol_upd_failed_msg, e.getMessage())));
+             }
+         }, "solinear-update").start();
+     }
+diff --git a/app/src/main/java/com/solinear/ui/Sliders.java b/app/src/main/java/com/solinear/ui/Sliders.java
+index 580772ce..a046bf82 100644
+--- a/app/src/main/java/com/solinear/ui/Sliders.java
++++ b/app/src/main/java/com/solinear/ui/Sliders.java
+@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
+ import android.preference.PreferenceManager;
+ import android.widget.LinearLayout;
+ 
++import com.limelight.R;
+ import com.limelight.preferences.PreferenceConfiguration;
+ import com.solinear.stream.Viewport;
+ 
+@@ -15,7 +16,6 @@ public final class Sliders {
+     private Sliders() { }
+ 
+     private static final float[] PRESETS = {0.75f, 1.5f, 2.5f, 4f};
+-    private static final String[] NAMES = {"Slow", "Normal", "Fast", "Very fast"};
+     // progress p is the speed 0.25 + p * 0.05, up to 10
+     private static final int SPEED_MAX = 195;
+ 
+@@ -26,9 +26,9 @@ public final class Sliders {
+         return p;
+     }
+ 
+-    private static String speedLabel(int p) {
++    private static String speedLabel(Context c, int p) {
+         float v = speedOf(p);
+-        for (int i = 0; i < PRESETS.length; i++) if (Math.abs(v - PRESETS[i]) < 0.001f) return NAMES[i];
++        for (int i = 0; i < PRESETS.length; i++) if (Math.abs(v - PRESETS[i]) < 0.001f) return c.getString(new int[]{R.string.sol_speed_slow, R.string.sol_speed_normal, R.string.sol_speed_fast, R.string.sol_speed_very_fast}[i]);
+         return String.format(Locale.US, "%.2fx", v);
+     }
+ 
+@@ -36,7 +36,7 @@ public final class Sliders {
+     public static LinearLayout dragSpeed(Context c) {
+         SharedPreferences sp = c.getSharedPreferences("solinear", Context.MODE_PRIVATE);
+         int p = Math.max(0, Math.min(SPEED_MAX, Math.round((sp.getFloat(Viewport.LOOK_SPEED, 1.5f) - 0.25f) / 0.05f)));
+-        return Sol.sliderRow(c, "Drag speed", SPEED_MAX, p, Sliders::snapSpeed, Sliders::speedLabel,
++        return Sol.sliderRow(c, c.getString(R.string.sol_drag_speed), SPEED_MAX, p, Sliders::snapSpeed, q -> speedLabel(c, q),
+                 q -> sp.edit().putFloat(Viewport.LOOK_SPEED, speedOf(q)).apply());
+     }
+ 
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+new file mode 100644
+index 00000000..6d90de46
+--- /dev/null
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -0,0 +1,99 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_refresh">重新整理</string>
++    <string name="sol_settings">設定</string>
++    <string name="sol_refreshing">正在重新整理…</string>
++    <string name="sol_kicker_devices">01 // 你的裝置</string>
++    <string name="sol_starting">啟動中…</string>
++    <string name="sol_sign_in">登入</string>
++    <string name="sol_sign_out">登出</string>
++    <string name="sol_signin_fail">無法開始登入。</string>
++    <string name="sol_empty">目前沒有上線的電腦。請在你的電腦上開啟 Solinear 的主機功能。</string>
++    <string name="sol_asleep">睡眠中</string>
++    <string name="sol_wake">喚醒</string>
++    <string name="sol_asleep_toast">%1$s 正在睡眠。家中的 Solinear Waker 可以把它喚醒。</string>
++    <string name="sol_net_fail">網路無法啟動：%1$s</string>
++    <string name="sol_later">稍後</string>
++    <string name="sol_update">更新</string>
++    <string name="sol_build_ready">版本 %1$d 已可更新</string>
++    <string name="sol_you_have">你目前是版本 %1$d · 看看有什麼新功能</string>
++    <string name="sol_downloading">正在下載版本 %1$d</string>
++    <string name="sol_installing">正在安裝版本 %1$d</string>
++    <string name="sol_confirm_installer">請在 Android 安裝程式中確認</string>
++    <string name="sol_upd_failed">更新失敗</string>
++    <string name="sol_retry">重試</string>
++    <string name="sol_upd_not_github">這不是來自 GitHub 的下載。</string>
++    <string name="sol_upd_allow">請先允許 Solinear 安裝應用程式，然後再更新一次。</string>
++    <string name="sol_upd_failed_msg">更新失敗：%1$s</string>
++    <string name="sol_signed_in_as">已登入：%1$s</string>
++    <string name="sol_sign_in_to_see">登入後就能看到你的電腦</string>
++    <string name="sol_waking">正在喚醒 %1$s（可能需要一分鐘）…</string>
++    <string name="sol_waker_silent">Waker 沒有回應。</string>
++    <string name="sol_awake">%1$s 已經醒來。</string>
++    <string name="sol_wake_timeout">已送出喚醒訊號，但 %1$s 沒有上線。請確認 Wake-on-LAN 已開啟，而且電腦接的是網路線。</string>
++    <string name="sol_connecting">正在連線到 %1$s…</string>
++    <string name="sol_failed">失敗：%1$s</string>
++    <string name="sol_failed_code">失敗（%1$d）</string>
++    <string name="sol_connect_fail">無法連線到 %1$s。</string>
++    <string name="sol_not_answering">%1$s 沒有回應。主機功能有開啟嗎？</string>
++    <string name="sol_pairing">正在配對…</string>
++    <string name="sol_granting">正在授予權限…</string>
++    <string name="sol_server_no_return">主機的串流伺服器沒有恢復。</string>
++    <string name="sol_no_apps">那台電腦沒有可以串流的應用程式。</string>
++    <string name="sol_other_account">那台電腦屬於另一個帳號。</string>
++    <string name="sol_pair_failed_state">配對失敗（%1$s）。</string>
++    <string name="sol_pair_failed">配對失敗：%1$s</string>
++    <string name="sol_more">更多</string>
++    <string name="sol_restart">重新啟動</string>
++    <string name="sol_shut_down">關機</string>
++    <string name="sol_sleep">睡眠</string>
++    <string name="sol_confirm_restart">要重新啟動 %1$s 嗎？在有人登入之前，它可能不會再出現在這裡。</string>
++    <string name="sol_confirm_shutdown">要關閉 %1$s 嗎？如果有程式還有未儲存的內容，可能會讓它無法關機。</string>
++    <string name="sol_confirm_sleep">要讓 %1$s 進入睡眠嗎？</string>
++    <string name="sol_yes">是</string>
++    <string name="sol_cancel">取消</string>
++    <string name="sol_restarting">正在重新啟動…</string>
++    <string name="sol_shutting_down">正在關機…</string>
++    <string name="sol_going_sleep">正在進入睡眠…</string>
++    <string name="sol_direct">直連</string>
++    <string name="sol_relayed">中繼連線</string>
++    <string name="sol_relayed_via">經由 %1$s 中繼</string>
++    <string name="sol_ms">%1$d ms</string>
++    <string name="sol_st_asleep">睡眠中 · %1$s</string>
++    <string name="sol_st_off">已關機</string>
++    <string name="sol_st_on">已開機，但 Solinear 沒有回應</string>
++    <string name="sol_st_gone">已拔掉電源或離開網路</string>
++    <string name="sol_age_min">%1$d 分鐘</string>
++    <string name="sol_age_h">%1$d 小時</string>
++    <string name="sol_age_d">%1$d 天</string>
++    <string name="sol_kicker_stream">01 // 串流</string>
++    <string name="sol_quality">畫質</string>
++    <string name="sol_drag_speed">拖曳速度</string>
++    <string name="sol_speed_slow">慢</string>
++    <string name="sol_speed_normal">普通</string>
++    <string name="sol_speed_fast">快</string>
++    <string name="sol_speed_very_fast">很快</string>
++    <string name="sol_kicker_privacy">02 // 主機上的隱私</string>
++    <string name="sol_blackout">讓它的螢幕變黑</string>
++    <string name="sol_lock_leave">我離開時自動鎖定</string>
++    <string name="sol_kicker_app">03 // 應用程式</string>
++    <string name="sol_language">語言</string>
++    <string name="sol_lang_system">跟隨系統</string>
++    <string name="sol_advanced">進階</string>
++    <string name="sol_about">關於 · 版本 %1$s</string>
++    <string name="sol_build_line">版本 %1$s</string>
++    <string name="sol_ok">確定</string>
++    <string name="sol_back">返回</string>
++    <string name="sol_adv_video">01 // 影像</string>
++    <string name="sol_resolution">解析度</string>
++    <string name="sol_frame_rate">幀率</string>
++    <string name="sol_codec">編碼格式</string>
++    <string name="sol_hdr">HDR</string>
++    <string name="sol_adv_audio">02 // 音訊與輸入</string>
++    <string name="sol_audio">音訊</string>
++    <string name="sol_host_audio">在主機上播放音訊</string>
++    <string name="sol_frame_pacing">畫面節奏</string>
++    <string name="sol_adv_other">03 // 其他</string>
++    <string name="sol_moonlight_pcs">Moonlight 電腦</string>
++    <string name="sol_reset_defaults">還原預設值</string>
++</resources>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+new file mode 100644
+index 00000000..f61504cb
+--- /dev/null
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -0,0 +1,104 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <!-- Solinear screens (DevicesActivity, Settings, Advanced, update strip). Stream screens (stream/*) are not here yet. -->
++    <string name="sol_refresh">Refresh</string>
++    <string name="sol_settings">Settings</string>
++    <string name="sol_refreshing">Refreshing...</string>
++    <string name="sol_kicker_devices">01 // Your devices</string>
++    <string name="sol_starting">Starting...</string>
++    <string name="sol_sign_in">Sign in</string>
++    <string name="sol_sign_out">Sign out</string>
++    <string name="sol_signin_fail">Could not start sign-in.</string>
++    <string name="sol_empty">No PCs online. Turn on hosting in Solinear on your PC.</string>
++    <string name="sol_asleep">Asleep</string>
++    <string name="sol_wake">Wake</string>
++    <string name="sol_asleep_toast">%1$s is asleep. A Solinear Waker at home can wake it.</string>
++    <string name="sol_net_fail">Network failed to start: %1$s</string>
++    <string name="sol_later">Later</string>
++    <string name="sol_update">Update</string>
++    <string name="sol_build_ready">Build %1$d is ready</string>
++    <string name="sol_you_have">You have build %1$d · What\'s new</string>
++    <string name="sol_downloading">Downloading build %1$d</string>
++    <string name="sol_installing">Installing build %1$d</string>
++    <string name="sol_confirm_installer">Confirm in the Android installer</string>
++    <string name="sol_upd_failed">Update failed</string>
++    <string name="sol_retry">Retry</string>
++    <string name="sol_upd_not_github">Not a GitHub download.</string>
++    <string name="sol_upd_allow">Allow installing from Solinear, then update again.</string>
++    <string name="sol_upd_failed_msg">Update failed: %1$s</string>
++    <string name="sol_signed_in_as">Signed in as %1$s</string>
++    <string name="sol_sign_in_to_see">Sign in to see your PCs</string>
++    <string name="sol_waking">Waking %1$s (can take a minute)...</string>
++    <string name="sol_waker_silent">The waker didn\'t answer.</string>
++    <string name="sol_awake">%1$s is awake.</string>
++    <string name="sol_wake_timeout">Sent the wake signal, but %1$s didn\'t come online. Is Wake-on-LAN on, and the PC on a network cable?</string>
++    <string name="sol_connecting">Connecting to %1$s...</string>
++    <string name="sol_failed">Failed: %1$s</string>
++    <string name="sol_failed_code">Failed (%1$d)</string>
++    <string name="sol_connect_fail">Could not connect to %1$s.</string>
++    <string name="sol_not_answering">%1$s is not answering. Is hosting on?</string>
++    <string name="sol_pairing">Pairing...</string>
++    <string name="sol_granting">Granting permissions...</string>
++    <string name="sol_server_no_return">The host\'s streaming server did not come back.</string>
++    <string name="sol_no_apps">That PC has no apps to stream.</string>
++    <string name="sol_other_account">That PC belongs to a different account.</string>
++    <string name="sol_pair_failed_state">Pairing failed (%1$s).</string>
++    <string name="sol_pair_failed">Pairing failed: %1$s</string>
++    <!-- device menu -->
++    <string name="sol_more">More</string>
++    <string name="sol_restart">Restart</string>
++    <string name="sol_shut_down">Shut down</string>
++    <string name="sol_sleep">Sleep</string>
++    <string name="sol_confirm_restart">Restart %1$s? It may not show up here again until someone signs in on it.</string>
++    <string name="sol_confirm_shutdown">Shut down %1$s? A program with unsaved work may keep it from shutting down.</string>
++    <string name="sol_confirm_sleep">Put %1$s to sleep?</string>
++    <string name="sol_yes">Yes</string>
++    <string name="sol_cancel">Cancel</string>
++    <string name="sol_restarting">Restarting…</string>
++    <string name="sol_shutting_down">Shutting down…</string>
++    <string name="sol_going_sleep">Going to sleep…</string>
++    <!-- connection line and waker states -->
++    <string name="sol_direct">Direct</string>
++    <string name="sol_relayed">Relayed</string>
++    <string name="sol_relayed_via">Relayed through %1$s</string>
++    <string name="sol_ms">%1$d ms</string>
++    <string name="sol_st_asleep">Asleep · %1$s</string>
++    <string name="sol_st_off">Shut down</string>
++    <string name="sol_st_on">On, Solinear not answering</string>
++    <string name="sol_st_gone">Unplugged or off the network</string>
++    <string name="sol_age_min">%1$d min</string>
++    <string name="sol_age_h">%1$d h</string>
++    <string name="sol_age_d">%1$d d</string>
++    <!-- Settings -->
++    <string name="sol_kicker_stream">01 // Stream</string>
++    <string name="sol_quality">Quality</string>
++    <string name="sol_drag_speed">Drag speed</string>
++    <string name="sol_speed_slow">Slow</string>
++    <string name="sol_speed_normal">Normal</string>
++    <string name="sol_speed_fast">Fast</string>
++    <string name="sol_speed_very_fast">Very fast</string>
++    <string name="sol_kicker_privacy">02 // Privacy on the host</string>
++    <string name="sol_blackout">Black out its screens</string>
++    <string name="sol_lock_leave">Lock when I leave</string>
++    <string name="sol_kicker_app">03 // App</string>
++    <string name="sol_language">Language</string>
++    <string name="sol_lang_system">System</string>
++    <string name="sol_advanced">Advanced</string>
++    <string name="sol_about">About · build %1$s</string>
++    <string name="sol_build_line">Build %1$s</string>
++    <string name="sol_ok">OK</string>
++    <string name="sol_back">Back</string>
++    <!-- Advanced -->
++    <string name="sol_adv_video">01 // Video</string>
++    <string name="sol_resolution">Resolution</string>
++    <string name="sol_frame_rate">Frame rate</string>
++    <string name="sol_codec">Codec</string>
++    <string name="sol_hdr">HDR</string>
++    <string name="sol_adv_audio">02 // Audio &amp; input</string>
++    <string name="sol_audio">Audio</string>
++    <string name="sol_host_audio">Play audio on host</string>
++    <string name="sol_frame_pacing">Frame pacing</string>
++    <string name="sol_adv_other">03 // Other</string>
++    <string name="sol_moonlight_pcs">Moonlight PCs</string>
++    <string name="sol_reset_defaults">Reset to defaults</string>
++</resources>
+-- 
+2.51.1.windows.1
+

@@ -1,9 +1,9 @@
 From 077955fe9015cd0fc933f0232b5191d22e22bb72 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Mon, 30 Nov 2026 18:06:26 +0800
-Subject: [PATCH] Solinear: a ring-mouse drag held near or past the phone's
- edge keeps moving the pointer that way, faster the deeper and longer; moving
- back inward or lifting stops it
+Subject: [PATCH 07/51] Solinear: a ring-mouse drag held near or past the
+ phone's edge keeps moving the pointer that way, faster the deeper and longer;
+ moving back inward or lifting stops it
 
 ---
  .../com/solinear/stream/VirtualMouseView.java | 55 ++++++++++++++++++-

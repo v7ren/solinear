@@ -1,0 +1,110 @@
+From c83744097f40a1eeb4506a372d2580fadb0c1854 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:27:27 +0800
+Subject: [PATCH 45/51] android: choose the tile's PC from the row menu; pin
+ Connect/Wake from sleeping rows
+
+---
+ .../main/java/com/solinear/DevicesActivity.java   |  6 +++---
+ app/src/main/java/com/solinear/PcShortcuts.java   | 15 +++++++++++++--
+ .../main/res/values-zh-rTW/sol_tiles_strings.xml  |  2 ++
+ app/src/main/res/values/sol_tiles_strings.xml     |  2 ++
+ 4 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index db31790b..22313dc2 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -233,7 +233,7 @@ public class DevicesActivity extends Activity {
+                 String osTag = os.startsWith("win") ? "Windows" : os.startsWith("mac") || os.startsWith("darwin") ? "Mac" : os;
+                 if (!osTag.isEmpty()) row.addView(Sol.tag(c, osTag, false));
+                 if (d.asleep && sub == null) row.addView(Sol.tag(c, getString(R.string.sol_asleep), false));
+-                if (!d.asleep) { // a shared PC's menu only has "Add to home screen"
++                { // a shared or sleeping PC's menu only has "Add to home screen"
+                     TextView more = Sol.text(c, "⋮", 20, Sol.MUTED, false);
+                     more.setContentDescription(getString(R.string.sol_more));
+                     more.setGravity(Gravity.CENTER);
+@@ -634,7 +634,7 @@ public class DevicesActivity extends Activity {
+     }
+ 
+     private void menu(Device d) {
+-        if (d.shared) { PcShortcuts.choose(this, d.ip, d.name, true, false); return; }
++        if (d.shared || d.asleep) { PcShortcuts.choose(this, d.ip, d.name, d.shared, true, false); return; }
+         List<Integer> acts = new ArrayList<>();
+         acts.add(R.string.sol_use_controller);
+         if (d.agents != null && d.agents.length() > 0) acts.add(R.string.sol_do_for_me);
+@@ -651,7 +651,7 @@ public class DevicesActivity extends Activity {
+                 startActivity(new Intent(this, PadActivity.class).putExtra("ip", d.ip).putExtra("name", d.name));
+                 return;
+             }
+-            if (a == R.string.sol_add_home) { PcShortcuts.choose(this, d.ip, d.name, false, d.sleepOk); return; }
++            if (a == R.string.sol_add_home) { PcShortcuts.choose(this, d.ip, d.name, false, false, d.sleepOk); return; }
+             if (a == R.string.sol_copy_diag) { copyDiag(d); return; }
+             if (a == R.string.sol_do_for_me) {
+                 startActivityForResult(new Intent(this, AgentActivity.class).putExtra("ip", d.ip).putExtra("name", d.name)
+diff --git a/app/src/main/java/com/solinear/PcShortcuts.java b/app/src/main/java/com/solinear/PcShortcuts.java
+index 154e3646..66ab4ed0 100644
+--- a/app/src/main/java/com/solinear/PcShortcuts.java
++++ b/app/src/main/java/com/solinear/PcShortcuts.java
+@@ -19,7 +19,8 @@ final class PcShortcuts {
+     private PcShortcuts() { }
+ 
+     /** Asks which shortcut to pin. A shared (guest) PC offers Connect only; Wake needs the MACs the app saved while the PC was up. */
+-    static void choose(Activity a, String ip, String name, boolean shared, boolean sleepOk) {
++    static void choose(Activity a, String ip, String name, boolean shared, boolean limited, boolean sleepOk) {
++        // limited = shared or asleep: Connect (and Wake) only
+         if (Build.VERSION.SDK_INT < 26 || !a.getSystemService(ShortcutManager.class).isRequestPinShortcutSupported()) {
+             Toast.makeText(a, R.string.sol_pin_unsupported, Toast.LENGTH_LONG).show();
+             return;
+@@ -28,11 +29,21 @@ final class PcShortcuts {
+         acts.add("connect"); labels.add(a.getString(R.string.sol_tile_connect));
+         if (!shared) {
+             if (a.getSharedPreferences("solinear", Activity.MODE_PRIVATE).contains("wake_" + ip)) { acts.add("wake"); labels.add(a.getString(R.string.sol_wake)); }
++            acts.add("tile"); labels.add(a.getString(R.string.sol_tile_use));
++        }
++        if (!limited) {
+             acts.add("lock"); labels.add(a.getString(R.string.sol_sc_lock));
+             if (sleepOk) { acts.add("sleep"); labels.add(a.getString(R.string.sol_sleep)); }
+         }
+         new AlertDialog.Builder(a).setTitle(R.string.sol_add_home)
+-                .setItems(labels.toArray(new String[0]), (d, i) -> pin(a, ip, name, acts.get(i), labels.get(i))).show();
++                .setItems(labels.toArray(new String[0]), (d, i) -> { if (acts.get(i).equals("tile")) useForTile(a, ip, name); else pin(a, ip, name, acts.get(i), labels.get(i)); }).show();
++    }
++
++    private static void useForTile(Activity a, String ip, String name) {
++        a.getSharedPreferences("solinear", Activity.MODE_PRIVATE).edit().putString("tile_ip", ip).putString("tile_name", name).apply();
++        for (Class<?> c : new Class<?>[]{PcTileService.class, PcTileService.Wake.class})
++            android.service.quicksettings.TileService.requestListeningState(a, new android.content.ComponentName(a, c));
++        Toast.makeText(a, a.getString(R.string.sol_tile_set, name), Toast.LENGTH_SHORT).show();
+     }
+ 
+     private static void pin(Activity a, String ip, String name, String act, String label) {
+diff --git a/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml b/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+index d7a9c8a3..039edf45 100644
+--- a/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+@@ -5,6 +5,8 @@
+     <string name="sol_tile_pick">要用哪一台電腦？</string>
+     <string name="sol_tile_none">找不到電腦。請開啟 Solinear 並確認已登入。</string>
+     <string name="sol_tile_gone">目前清單中沒有那台電腦。</string>
++    <string name="sol_tile_use">設為快速設定圖磚的電腦</string>
++    <string name="sol_tile_set">快速設定圖磚現在使用 %1$s。</string>
+     <string name="sol_add_home">加到主畫面</string>
+     <string name="sol_pin_unsupported">你的桌面不支援釘選捷徑。</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_tiles_strings.xml b/app/src/main/res/values/sol_tiles_strings.xml
+index a3f5eceb..e5c28d7e 100644
+--- a/app/src/main/res/values/sol_tiles_strings.xml
++++ b/app/src/main/res/values/sol_tiles_strings.xml
+@@ -5,6 +5,8 @@
+     <string name="sol_tile_pick">Which computer?</string>
+     <string name="sol_tile_none">No computer found. Open Solinear and make sure it is signed in.</string>
+     <string name="sol_tile_gone">That computer is not on your list right now.</string>
++    <string name="sol_tile_use">Use for Quick Settings tile</string>
++    <string name="sol_tile_set">Quick Settings tiles now use %1$s.</string>
+     <string name="sol_add_home">Add to home screen</string>
+     <string name="sol_pin_unsupported">Your launcher can\'t pin shortcuts.</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

@@ -1,0 +1,26 @@
+From f5cf217be7bfc776065eda3d1b8909d9b6e4aa18 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 05:30:09 +0800
+Subject: [PATCH 28/51] Do it for me: fix the crash on open (read the status
+ bar height, not a 4th bar inset)
+
+---
+ app/src/main/java/com/solinear/AgentActivity.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/AgentActivity.java b/app/src/main/java/com/solinear/AgentActivity.java
+index a5ed4d30..d825862d 100644
+--- a/app/src/main/java/com/solinear/AgentActivity.java
++++ b/app/src/main/java/com/solinear/AgentActivity.java
+@@ -69,7 +69,7 @@ public class AgentActivity extends Activity {
+         root.setPadding(p, p, p, p);
+         root.setOnApplyWindowInsetsListener((v, in) -> {
+             int[] bars = Sol.barInsets(in);
+-            v.setPadding(p, p + bars[1], p, p + bars[3]);
++            v.setPadding(p + bars[0], p + in.getSystemWindowInsetTop(), p + bars[1], p + bars[2]); // bars = left, right, bottom
+             return in;
+         });
+ 
+-- 
+2.51.1.windows.1
+

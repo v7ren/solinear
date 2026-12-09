@@ -1,0 +1,272 @@
+From a4f278daa5ebede9079cafdf134726baf9d36c50 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 08:57:53 +0800
+Subject: [PATCH 37/51] U11, U13: wake result stays on the strip, one chip for
+ file transfers, Cancel while waking or waiting for the owner
+
+---
+ .../java/com/solinear/DevicesActivity.java    | 95 +++++++++++++++----
+ .../com/solinear/stream/StreamControls.java   | 50 ++++++++--
+ 2 files changed, 118 insertions(+), 27 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index e2358b04..02a5ec6a 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
+ public class DevicesActivity extends Activity {
+     private static final int PORT = 57989;
+     private static final String DOWNLOADS = "https://github.com/v7ren/potato-remote-desktop-wrapper/releases";
++    private static final String CANCELLED = "cancelled";
+     private static final String UNIQUE_ID = "0123456789ABCDEF"; // NvHTTP ignores it
+ 
+     /** Tailnet name prefix of a Solinear Waker (waker/ in the Solinear repo): wakes PCs asleep at home. */
+@@ -88,8 +89,8 @@ public class DevicesActivity extends Activity {
+     private final Handler ui = new Handler(Looper.getMainLooper());
+     private final SolinearNet net = SolinearNet.get();
+     private ArrayAdapter<Device> adapter;
+-    private TextView header, emptyText, statusLine;
+-    private LinearLayout empty;
++    private TextView header, emptyText, statusLine, statusAct; // statusAct: Cancel while waiting, ✕ on a result
++    private LinearLayout empty, statusBar;
+     private Button emptyBtn;
+     private boolean seenHost; // some computer was listed before: "all off", not "never set up"
+     private Button signIn;
+@@ -165,10 +166,19 @@ public class DevicesActivity extends Activity {
+             if (url.isEmpty()) toast(getString(R.string.sol_signin_fail));
+             else ui.post(() -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))));
+         }));
++        statusBar = new LinearLayout(this);
++        statusBar.setGravity(Gravity.CENTER_VERTICAL);
++        statusBar.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
++        statusBar.setVisibility(View.GONE);
+         statusLine = Sol.text(this, "", 12, Sol.TEXT, false);
+         statusLine.setPadding(Sol.dp(this, 12), Sol.dp(this, 10), Sol.dp(this, 12), Sol.dp(this, 10));
+-        statusLine.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
+-        statusLine.setVisibility(View.GONE);
++        statusBar.addView(statusLine, new LinearLayout.LayoutParams(0, -2, 1f));
++        statusAct = Sol.text(this, "", 12, Sol.TEXT, true);
++        statusAct.setGravity(Gravity.CENTER);
++        statusAct.setMinWidth(Sol.dp(this, 48));
++        statusAct.setMinHeight(Sol.dp(this, 48));
++        statusAct.setPadding(Sol.dp(this, 12), 0, Sol.dp(this, 12), 0);
++        statusBar.addView(statusAct);
+         empty = new LinearLayout(this);
+         empty.setOrientation(LinearLayout.VERTICAL);
+         emptyText = Sol.text(this, "", 12, Sol.MUTED, false);
+@@ -254,7 +264,7 @@ public class DevicesActivity extends Activity {
+         });
+         root.addView(header);
+         root.addView(signIn);
+-        root.addView(statusLine);
++        root.addView(statusBar);
+         root.addView(empty);
+         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
+         root.addView(buildStrip(), new LinearLayout.LayoutParams(-1, -2));
+@@ -683,15 +693,20 @@ public class DevicesActivity extends Activity {
+         if (working) return;
+         working = true;
+         setBusy(getString(R.string.sol_waking, d.name));
++        AtomicBoolean settled = new AtomicBoolean(); // set by whoever ends this attempt first: Cancel or the result
++        showCancel(settled, () -> { });
+         bg(() -> {
+-            String msg = wakeAndWait(d);
+-            ui.post(() -> { setBusy(null); working = false; });
+-            toast(msg);
++            String msg = wakeAndWait(d, settled);
++            ui.post(() -> {
++                if (!settled.compareAndSet(false, true)) return; // cancelled: the strip may belong to a new attempt
++                working = false;
++                showResult(msg);
++            });
+         });
+     }
+ 
+     /** Every online waker broadcasts Wake-on-LAN for each of the PC's cards; then wait up to 2 min for it. */
+-    private String wakeAndWait(Device d) {
++    private String wakeAndWait(Device d, AtomicBoolean cancelled) {
+         JSONObject s = saved(d.ip);
+         JSONArray macs = s != null ? s.optJSONArray("macs") : null;
+         JSONArray peers = net.call("GET", "/status", null, 5000).json.optJSONArray("peers");
+@@ -705,7 +720,7 @@ public class DevicesActivity extends Activity {
+             }
+         }
+         if (sent == 0) return getString(R.string.sol_waker_silent);
+-        for (long end = System.currentTimeMillis() + 120000; System.currentTimeMillis() < end; ) {
++        for (long end = System.currentTimeMillis() + 120000; !cancelled.get() && System.currentTimeMillis() < end; ) {
+             try { Thread.sleep(3000); } catch (InterruptedException e) { break; }
+             if (net.call("GET", "/peer/" + d.ip + "/agent/info", null, 3000).ok()) return getString(R.string.sol_awake, d.name);
+         }
+@@ -727,6 +742,7 @@ public class DevicesActivity extends Activity {
+                 Diag.detail(e.toString());
+                 err = getString(R.string.sol_connect_error, d.name);
+             }
++            if (CANCELLED.equals(err)) return; // Cancel already cleaned up, and a new attempt may be running
+             Object entry = Diag.end(err);
+             ui.post(() -> {
+                 setBusy(null);
+@@ -759,19 +775,51 @@ public class DevicesActivity extends Activity {
+ 
+     /** In-page status strip with a braille spinner (like .spin on the desktop); null hides it. */
+     private void setBusy(String s) {
++        boolean idle = busyText == null;
+         busyText = s;
+-        if (s == null) { statusLine.setVisibility(View.GONE); return; }
+-        boolean wasHidden = statusLine.getVisibility() != View.VISIBLE;
+-        statusLine.setVisibility(View.VISIBLE);
++        statusBar.setOnClickListener(null);
++        statusBar.setClickable(false);
++        statusAct.setVisibility(View.GONE);
++        statusAct.setOnClickListener(null);
++        statusAct.setContentDescription(null);
++        statusBar.setVisibility(s == null ? View.GONE : View.VISIBLE);
++        if (s == null) return;
+         statusLine.setText(SPIN[spinFrame] + "  " + s);
+-        if (wasHidden) ui.postDelayed(this::spin, 100);
++        if (idle) { ui.removeCallbacks(spin); ui.postDelayed(spin, 100); }
+     }
+ 
+-    private void spin() {
+-        if (busyText == null) return;
+-        spinFrame = (spinFrame + 1) % SPIN.length;
+-        statusLine.setText(SPIN[spinFrame] + "  " + busyText);
+-        ui.postDelayed(this::spin, 100);
++    private final Runnable spin = new Runnable() {
++        @Override public void run() {
++            if (busyText == null) return;
++            spinFrame = (spinFrame + 1) % SPIN.length;
++            statusLine.setText(SPIN[spinFrame] + "  " + busyText);
++            ui.postDelayed(this, 100);
++        }
++    };
++
++    /** Cancel on the strip: unlocks the list at once; the worker finds settled taken and drops its result. */
++    private void showCancel(AtomicBoolean settled, Runnable also) {
++        statusAct.setText(getString(R.string.sol_cancel).toUpperCase());
++        statusAct.setVisibility(View.VISIBLE);
++        statusAct.setOnClickListener(v -> {
++            if (!settled.compareAndSet(false, true)) return;
++            working = false;
++            setBusy(null);
++            also.run();
++        });
++    }
++
++    /** A result that stays on the strip until tapped. */
++    private void showResult(String s) {
++        setBusy(null);
++        statusLine.setText(s);
++        statusAct.setText("✕");
++        statusAct.setContentDescription(getString(R.string.sol_pad_close));
++        statusAct.setVisibility(View.VISIBLE);
++        statusAct.setOnClickListener(v -> setBusy(null));
++        statusBar.setOnClickListener(v -> setBusy(null));
++        statusBar.setVisibility(View.VISIBLE);
++        statusLine.announceForAccessibility(s);
+     }
+ 
+     /** Returns an error message, or null once Game has been started. */
+@@ -782,8 +830,15 @@ public class DevicesActivity extends Activity {
+         if (d.shared) {
+             Diag.stage("session");
+             // the owner is asked before anything reaches their streaming ports (up to a minute)
+-            status(getString(R.string.sol_ask_owner));
++            AtomicBoolean settled = new AtomicBoolean();
++            ui.post(() -> {
++                setBusy(getString(R.string.sol_ask_owner));
++                showCancel(settled, () -> Diag.end(CANCELLED));
++            });
++            // shortcut: Cancel only stops waiting here; the owner's prompt stays until answered or timed out
++            // (a retry joins it), until the host gets a call to withdraw it
+             SolinearNet.Result a = net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL), 75000);
++            if (!settled.compareAndSet(false, true)) return CANCELLED;
+             if (!a.ok()) return a.code == 403 ? getString(R.string.sol_owner_denied) : a.code == 404 ? getString(R.string.sol_guest_old) : getString(R.string.sol_session_fail, d.name);
+         }
+         Diag.stage("precheck");
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index a3432c3c..600a74df 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -47,6 +47,8 @@ import org.json.JSONObject;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.List;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
+ import java.util.function.Consumer;
+ 
+ /** Solinear's in-stream controls: ring mouse + view (Viewport), the keyboard button, game pad and the menu sheet. */
+@@ -71,6 +73,10 @@ public class StreamControls {
+     private final FrameLayout scrim;
+     private final LinearLayout panel;
+     private final View gestures;
++    private final TextView chip; // file transfer progress and result
++    private final Runnable hideChip;
++    // one send at a time, so two picks don't fight over the chip
++    private static final ExecutorService SENDS = Executors.newSingleThreadExecutor();
+     private int mods;
+     private final HostClipboard clip;
+     private TextView pathLine;
+@@ -173,6 +179,18 @@ public class StreamControls {
+         ml.setMargins(0, 0, dp(13), dp(14 + 50 + 10));
+         root.addView(menuFab, ml);
+ 
++        chip = Sol.text(game, "", 12, Sol.TEXT, false);
++        chip.setGravity(Gravity.CENTER);
++        chip.setMinHeight(dp(48));
++        chip.setPadding(dp(14), dp(8), dp(14), dp(8));
++        chip.setBackground(Sol.box(game, 0xF2080808, Sol.LINE));
++        chip.setVisibility(View.GONE);
++        hideChip = () -> chip.setVisibility(View.GONE);
++        FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
++                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
++        cl.setMargins(dp(12), dp(36), dp(12), 0);
++        root.addView(chip, cl);
++
+         // The scrim is GONE while closed, so it never steals stream touches.
+         scrim = new FrameLayout(game);
+         scrim.setBackgroundColor(0x66000000);
+@@ -293,15 +311,33 @@ public class StreamControls {
+             files.add(data.getData());
+         }
+         if (files.isEmpty()) return;
+-        toast(files.size() == 1 ? s(R.string.sol_sc_sending_1) : s(R.string.sol_sc_sending_n, files.size()));
+-        new Thread(() -> {
+-            long[] shown = {0};
++        SENDS.execute(() -> {
++            showChip(files.size() == 1 ? s(R.string.sol_sc_sending_1) : s(R.string.sol_sc_sending_n, files.size()), false, false);
++            long[] shown = {-1};
+             String err = HostFiles.send(game, files, hostIp, (done, total) -> {
+-                long pct = total > 0 ? done * 100 / total : 0;
+-                if (pct < 100 && pct / 25 > shown[0] / 25) { shown[0] = pct; toast(s(R.string.sol_sc_sending_pct, (int) pct)); }
++                if (total <= 0) return; // sizes unknown: keep "Sending..."
++                long pct = Math.min(100, done * 100 / total);
++                if (pct != shown[0]) { shown[0] = pct; showChip(s(R.string.sol_sc_sending_pct, (int) pct), false, false); }
+             });
+-            toast(err == null ? s(R.string.sol_sc_sent, pcName) : s(R.string.sol_sc_send_failed, err));
+-        }).start();
++            showChip(err == null ? s(R.string.sol_sc_sent, pcName) : s(R.string.sol_sc_send_failed, err), true, err != null);
++        });
++    }
++
++    /** One chip, updated in place. A finished one closes on tap; success also closes by itself, a failure stays. */
++    private void showChip(String text, boolean finished, boolean failed) {
++        ui.post(() -> {
++            if (game.isFinishing()) { // the stream is gone: still say how it ended
++                if (finished) Toast.makeText(game.getApplicationContext(), text, Toast.LENGTH_LONG).show();
++                return;
++            }
++            ui.removeCallbacks(hideChip);
++            chip.setText(finished ? text + "  ✕" : text);
++            chip.setOnClickListener(finished ? v -> hideChip.run() : null);
++            chip.setClickable(finished);
++            chip.setVisibility(View.VISIBLE);
++            if (finished && !failed) ui.postDelayed(hideChip, 5000);
++            if (finished) chip.announceForAccessibility(text);
++        });
+     }
+ 
+     private void openKeyboard() {
+-- 
+2.51.1.windows.1
+

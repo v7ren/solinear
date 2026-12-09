@@ -1,0 +1,66 @@
+From e33cd0d3915f80991bda39ce52823fd6a19a8ca2 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:16:05 +0800
+Subject: [PATCH 43/51] Drop Cancel as soon as the owner answers; clear pending
+ UI callbacks on destroy
+
+---
+ app/src/main/java/com/limelight/Game.java                 | 1 +
+ app/src/main/java/com/solinear/DevicesActivity.java       | 7 +++++++
+ app/src/main/java/com/solinear/stream/StreamControls.java | 3 +++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 09bc4a13..c62d6c25 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -1050,6 +1050,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     @Override
+     protected void onDestroy() {
+         super.onDestroy();
++        if (solinearControls != null) solinearControls.onDestroy();
+ 
+         if (controllerHandler != null) {
+             controllerHandler.destroy();
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 02a5ec6a..bc614b99 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -319,6 +319,12 @@ public class DevicesActivity extends Activity {
+         visible = false;
+     }
+ 
++    @Override
++    protected void onDestroy() {
++        super.onDestroy();
++        ui.removeCallbacksAndMessages(null);
++    }
++
+     // ---- update strip ----
+ 
+     private View buildStrip() {
+@@ -839,6 +845,7 @@ public class DevicesActivity extends Activity {
+             // (a retry joins it), until the host gets a call to withdraw it
+             SolinearNet.Result a = net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL), 75000);
+             if (!settled.compareAndSet(false, true)) return CANCELLED;
++            status(getString(R.string.sol_connecting, d.name)); // too late to cancel: take the button away
+             if (!a.ok()) return a.code == 403 ? getString(R.string.sol_owner_denied) : a.code == 404 ? getString(R.string.sol_guest_old) : getString(R.string.sol_session_fail, d.name);
+         }
+         Diag.stage("precheck");
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 37d64975..8c0de810 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -267,6 +267,9 @@ public class StreamControls {
+ 
+     public void onPause() { clip.stop(); }
+ 
++    // only the chip's: clearing everything would drop the delayed restart in reconnect()
++    public void onDestroy() { ui.removeCallbacks(hideChip); }
++
+     /** Win+Space on Windows, Ctrl+Space on a Mac. shortcut: no list of the host's installed languages yet. */
+     private void sendPad() {
+         conn.sendControllerInput((short) 0, (short) 1, gpFlags, (byte) gpLt, (byte) gpRt, lsx, lsy, rsx, rsy);
+-- 
+2.51.1.windows.1
+

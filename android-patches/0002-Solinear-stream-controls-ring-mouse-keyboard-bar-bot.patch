@@ -1,7 +1,7 @@
 From efd44287d9fa6a44672b66c1718eeae908b34962 Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Mon, 30 Nov 2026 07:36:20 +0800
-Subject: [PATCH 2/2] Solinear: stream controls (ring mouse, keyboard bar,
+Subject: [PATCH 02/51] Solinear: stream controls (ring mouse, keyboard bar,
  bottom menu), Solinear look and icon, self-updater
 
 ---

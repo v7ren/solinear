@@ -1,0 +1,25 @@
+From fe7305fa271dc155f5e6996c8cae941b9f0e739f Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:35:00 +0800
+Subject: [PATCH 48/51] android: escape apostrophe in tile string
+
+---
+ app/src/main/res/values/sol_tiles_strings.xml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/src/main/res/values/sol_tiles_strings.xml b/app/src/main/res/values/sol_tiles_strings.xml
+index 911a0fc6..d048180e 100644
+--- a/app/src/main/res/values/sol_tiles_strings.xml
++++ b/app/src/main/res/values/sol_tiles_strings.xml
+@@ -7,7 +7,7 @@
+     <string name="sol_tile_gone">That computer is not on your list right now.</string>
+     <string name="sol_tile_use">Use for Quick Settings tile</string>
+     <string name="sol_tile_set">Quick Settings tiles now use %1$s.</string>
+-    <string name="sol_tile_cant">That computer can't do that.</string>
++    <string name="sol_tile_cant">That computer can\'t do that.</string>
+     <string name="sol_add_home">Add to home screen</string>
+     <string name="sol_pin_unsupported">Your launcher can\'t pin shortcuts.</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

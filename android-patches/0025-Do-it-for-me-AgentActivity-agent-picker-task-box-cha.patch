@@ -1,0 +1,579 @@
+From cf376e54f08ca2643051b667c36bac35663fca91 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 04:25:13 +0800
+Subject: [PATCH 25/51] Do it for me: AgentActivity (agent picker, task box,
+ chat with tool steps, thumbnails, permission cards, stop, follow-up, watch)
+ for hosts with Agent mode
+
+---
+ app/src/main/AndroidManifest.xml              |   2 +
+ .../main/java/com/solinear/AgentActivity.java | 396 ++++++++++++++++++
+ .../java/com/solinear/DevicesActivity.java    |  18 +
+ .../main/java/com/solinear/SolinearNet.java   |   9 +-
+ .../main/res/values-zh-rTW/sol_strings.xml    |  19 +
+ app/src/main/res/values/sol_strings.xml       |  19 +
+ 6 files changed, 459 insertions(+), 4 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/AgentActivity.java
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index e59f01a7..710c71bb 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -104,6 +104,8 @@
+ 
+         <activity android:name="com.solinear.SettingsActivity" android:exported="false" />
+         <activity android:name="com.solinear.AdvancedActivity" android:exported="false" />
++        <activity android:name="com.solinear.AgentActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
++            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+         <activity android:name="com.solinear.PadActivity" android:exported="false"
+             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+ 
+diff --git a/app/src/main/java/com/solinear/AgentActivity.java b/app/src/main/java/com/solinear/AgentActivity.java
+new file mode 100644
+index 00000000..a5ed4d30
+--- /dev/null
++++ b/app/src/main/java/com/solinear/AgentActivity.java
+@@ -0,0 +1,396 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.text.InputType;
++import android.util.Base64;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.EditText;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import com.limelight.R;
++import com.solinear.ui.Sol;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.HashMap;
++import java.util.Map;
++
++/**
++ * "Do it for me": a task in plain words for an AI agent on the host (Agent mode there), and a chat of what it does.
++ * POST /peer/&lt;ip&gt;/agent/agent/start, then GET .../agent/events (a long poll of up to 25 s, from a background thread
++ * while this screen is visible), reply, permission, cancel. Event kinds: text, tool, screenshot, permission, done, error.
++ */
++public class AgentActivity extends Activity {
++    private final SolinearNet net = SolinearNet.get();
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private String ip, name, taskId;
++    private JSONArray agents;
++    private int agentIdx;
++    private long since;
++    private boolean running, visible, ended;
++    private int pollGen; // a new poll loop invalidates the old one
++    private LinearLayout setup, chat, controls;
++    private ScrollView scroll;
++    private EditText task, follow;
++    private TextView lastText;
++    private final Map<String, TextView> tools = new HashMap<>();
++    private TextView working;
++    private View stopBtn, sendBtn, followRow;
++
++    @Override
++    protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
++
++    @Override
++    protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        ip = getIntent().getStringExtra("ip");
++        name = getIntent().getStringExtra("name");
++        try { agents = new JSONArray(getIntent().getStringExtra("agents")); } catch (Exception e) { agents = new JSONArray(); }
++        getWindow().setStatusBarColor(Sol.BG);
++        getWindow().setNavigationBarColor(Sol.BG);
++        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Sol.BG));
++        int p = Sol.dp(this, 12);
++
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        root.setPadding(p, p, p, p);
++        root.setOnApplyWindowInsetsListener((v, in) -> {
++            int[] bars = Sol.barInsets(in);
++            v.setPadding(p, p + bars[1], p, p + bars[3]);
++            return in;
++        });
++
++        LinearLayout top = new LinearLayout(this);
++        top.setGravity(Gravity.CENTER_VERTICAL);
++        TextView title = Sol.text(this, getString(R.string.sol_do_for_me) + "  ·  " + (name == null ? "" : name), 14, Sol.TEXT, true);
++        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
++        TextView x = Sol.text(this, "✕", 16, Sol.TEXT, false);
++        x.setGravity(Gravity.CENTER);
++        x.setContentDescription(getString(R.string.sol_pad_close));
++        x.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
++        x.setOnClickListener(v -> finish());
++        top.addView(x, new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 40)));
++        root.addView(top);
++
++        // before the first task: which agent, and the task
++        setup = new LinearLayout(this);
++        setup.setOrientation(LinearLayout.VERTICAL);
++        setup.setPadding(0, p, 0, 0);
++        setup.addView(Sol.kicker(this, getString(R.string.sol_agent_pick)));
++        String[] labels = new String[agents.length()];
++        for (int i = 0; i < labels.length; i++) labels[i] = agents.optJSONObject(i).optString("label", "?");
++        setup.addView(Sol.segmented(this, labels, 0, i -> agentIdx = i));
++        task = input(getString(R.string.sol_agent_hint), 6);
++        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
++        tl.topMargin = p;
++        setup.addView(task, tl);
++        sendBtn = Sol.primaryButton(this, getString(R.string.sol_agent_send));
++        sendBtn.setOnClickListener(v -> start());
++        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, -2);
++        bl.topMargin = p;
++        setup.addView(sendBtn, bl);
++        root.addView(setup);
++
++        // the chat
++        scroll = new ScrollView(this);
++        chat = new LinearLayout(this);
++        chat.setOrientation(LinearLayout.VERTICAL);
++        scroll.addView(chat, new ScrollView.LayoutParams(-1, -2));
++        scroll.setVisibility(View.GONE);
++        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
++
++        // Stop / Watch while it works; the follow-up box once it has finished
++        controls = new LinearLayout(this);
++        controls.setOrientation(LinearLayout.VERTICAL);
++        controls.setVisibility(View.GONE);
++        LinearLayout btns = new LinearLayout(this);
++        stopBtn = Sol.outlineButton(this, getString(R.string.sol_agent_stop));
++        stopBtn.setOnClickListener(v -> stop());
++        View watch = Sol.outlineButton(this, getString(R.string.sol_agent_watch));
++        watch.setOnClickListener(v -> {
++            setResult(RESULT_OK, new Intent().putExtra("watch_ip", ip)); // DevicesActivity starts the normal stream
++            finish();
++        });
++        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(0, -2, 1);
++        hl.rightMargin = Sol.dp(this, 8);
++        btns.addView(stopBtn, hl);
++        btns.addView(watch, new LinearLayout.LayoutParams(0, -2, 1));
++        controls.addView(btns);
++        followRow = new LinearLayout(this);
++        ((LinearLayout) followRow).setGravity(Gravity.CENTER_VERTICAL);
++        follow = input(getString(R.string.sol_agent_follow_hint), 3);
++        ((LinearLayout) followRow).addView(follow, new LinearLayout.LayoutParams(0, -2, 1));
++        View fsend = Sol.primaryButton(this, getString(R.string.sol_agent_send));
++        fsend.setOnClickListener(v -> reply());
++        LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-2, -2);
++        fl.leftMargin = Sol.dp(this, 8);
++        ((LinearLayout) followRow).addView(fsend, fl);
++        followRow.setVisibility(View.GONE);
++        LinearLayout.LayoutParams frl = new LinearLayout.LayoutParams(-1, -2);
++        frl.topMargin = Sol.dp(this, 8);
++        controls.addView(followRow, frl);
++        root.addView(controls);
++        setContentView(root);
++    }
++
++    /** A multi-line box for the phone's own keyboard: autocorrect and suggestions stay on. */
++    private EditText input(String hint, int lines) {
++        EditText e = new EditText(this);
++        e.setHint(hint);
++        e.setHintTextColor(Sol.DIM);
++        e.setTextColor(Sol.TEXT);
++        e.setTextSize(15);
++        e.setMinLines(lines > 3 ? 3 : 1);
++        e.setMaxLines(lines + 3);
++        e.setGravity(Gravity.TOP | Gravity.START);
++        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
++        e.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
++        int p = Sol.dp(this, 10);
++        e.setPadding(p, p, p, p);
++        return e;
++    }
++
++    @Override protected void onResume() { super.onResume(); visible = true; poll(); }
++    @Override protected void onPause() { visible = false; pollGen++; super.onPause(); }
++
++    // ---------- talking to the host ----------
++
++    private void bg(Runnable r) { new Thread(r).start(); }
++
++    private String path(String op) { return "/peer/" + ip + "/agent/agent/" + op; }
++
++    private void start() {
++        String text = task.getText().toString().trim();
++        if (text.isEmpty() || agents.length() == 0) return;
++        sendBtn.setEnabled(false);
++        String agent = agents.optJSONObject(agentIdx).optString("id");
++        bg(() -> {
++            try {
++                SolinearNet.Result r = net.call("POST", path("start"), new JSONObject().put("agent", agent).put("prompt", text)
++                        .put("device", android.os.Build.MODEL), 15000);
++                ui.post(() -> {
++                    if (!r.ok()) { sendBtn.setEnabled(true); toast(failure(r)); return; }
++                    taskId = r.json.optString("id");
++                    setup.setVisibility(View.GONE);
++                    scroll.setVisibility(View.VISIBLE);
++                    controls.setVisibility(View.VISIBLE);
++                    user(text);
++                    setRunning(true);
++                    poll();
++                });
++            } catch (Exception e) { ui.post(() -> { sendBtn.setEnabled(true); toast(getString(R.string.sol_failed, e.getMessage())); }); }
++        });
++    }
++
++    private void reply() {
++        String text = follow.getText().toString().trim();
++        if (text.isEmpty() || running || taskId == null) return;
++        follow.setText("");
++        user(text);
++        setRunning(true);
++        bg(() -> {
++            try {
++                SolinearNet.Result r = net.call("POST", path("reply"), new JSONObject().put("id", taskId).put("prompt", text), 15000);
++                if (!r.ok()) ui.post(() -> { setRunning(false); toast(failure(r)); });
++            } catch (Exception ignored) { }
++        });
++        poll();
++    }
++
++    private void stop() {
++        bg(() -> {
++            try { net.call("POST", path("cancel"), new JSONObject().put("id", taskId), 10000); } catch (Exception ignored) { }
++        });
++    }
++
++    private void answer(String requestId, boolean allow, TextView note, View buttons) {
++        buttons.setVisibility(View.GONE);
++        note.setText(allow ? R.string.sol_agent_allowed : R.string.sol_agent_denied);
++        bg(() -> {
++            try { net.call("POST", path("permission"), new JSONObject().put("id", taskId).put("request_id", requestId).put("allow", allow), 10000); } catch (Exception ignored) { }
++        });
++    }
++
++    private String failure(SolinearNet.Result r) {
++        if (r.code == 403) return getString(R.string.sol_agent_off, name);
++        if (r.code == 409) return getString(R.string.sol_agent_busy);
++        String m = r.json.optString("error", "");
++        return m.isEmpty() ? getString(R.string.sol_failed_code, r.code) : m;
++    }
++
++    /** The long poll, from a background thread, while the screen is visible and a task exists. */
++    private void poll() {
++        if (taskId == null || !visible || ended) return;
++        final int gen = ++pollGen;
++        new Thread(() -> {
++            int fails = 0;
++            while (gen == pollGen && !ended) {
++                long t0 = System.currentTimeMillis();
++                SolinearNet.Result r = net.call("GET", path("events") + "?id=" + taskId + "&since=" + since + "&wait_s=25", null, 32000);
++                if (gen != pollGen) return;
++                if (r.code == 404 || r.code == 403) { // task gone (host restarted, or the switch went off)
++                    ui.post(() -> { ended = true; addError(failure(r)); setRunning(false); });
++                    return;
++                }
++                if (!r.ok()) {
++                    if (fails++ == 2) ui.post(() -> toast(getString(R.string.sol_agent_lost)));
++                    try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
++                    continue;
++                }
++                fails = 0;
++                try {
++                    JSONArray a = new JSONArray(r.raw);
++                    if (a.length() > 0) ui.post(() -> { if (gen == pollGen) for (int i = 0; i < a.length(); i++) event(a.optJSONObject(i)); });
++                    else if (System.currentTimeMillis() - t0 < 2000) Thread.sleep(2000); // a finished task answers at once: don't spin
++                } catch (Exception ignored) { }
++            }
++        }).start();
++    }
++
++    // ---------- the chat ----------
++
++    private void event(JSONObject e) {
++        if (e == null || e.optLong("seq") <= since) return;
++        since = e.optLong("seq");
++        switch (e.optString("kind")) {
++            case "text": text(e.optString("text")); break;
++            case "tool": tool(e); break;
++            case "screenshot": shot(e); break;
++            case "permission": permission(e); break;
++            case "done":
++                lastText = null;
++                setRunning(false);
++                if ("cancelled".equals(e.optString("stop_reason"))) note(getString(R.string.sol_agent_stopped), Sol.DIM);
++                else note(getString(R.string.sol_agent_done), Sol.DIM);
++                break;
++            case "error": addError(e.optString("message")); setRunning(false); break;
++            default: break;
++        }
++        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
++    }
++
++    private LinearLayout.LayoutParams row() {
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++        lp.topMargin = Sol.dp(this, 8);
++        return lp;
++    }
++
++    private void text(String t) {
++        if (lastText == null) {
++            lastText = Sol.text(this, "", 14, Sol.TEXT, false);
++            lastText.setTextIsSelectable(true);
++            chat.addView(lastText, row());
++        }
++        lastText.append(t);
++    }
++
++    private void user(String t) {
++        lastText = null;
++        TextView v = Sol.text(this, t, 14, Sol.MUTED, false);
++        v.setBackground(Sol.box(this, Sol.SURFACE, Sol.LINE));
++        int p = Sol.dp(this, 10);
++        v.setPadding(p, p, p, p);
++        chat.addView(v, row());
++    }
++
++    private void note(String t, int color) {
++        chat.addView(Sol.text(this, t, 11, color, false), row());
++    }
++
++    private void addError(String m) {
++        lastText = null;
++        note(getString(R.string.sol_agent_error, m), Sol.RED);
++    }
++
++    /** A compact row per tool step; later events with the same id update it. */
++    private void tool(JSONObject e) {
++        lastText = null;
++        String id = e.optString("id"), status = e.optString("status");
++        String mark = status.equals("completed") ? "✓ " : status.equals("failed") ? "✗ " : "▸ ";
++        TextView v = tools.get(id);
++        if (v == null) {
++            v = Sol.text(this, "", 12, Sol.DIM, false);
++            v.setTag("");
++            tools.put(id, v);
++            chat.addView(v, row());
++        }
++        String title = e.optString("title", (String) v.getTag());
++        v.setTag(title);
++        v.setText(mark + title);
++        v.setTextColor(status.equals("failed") ? Sol.RED : Sol.DIM);
++    }
++
++    private void shot(JSONObject e) {
++        lastText = null;
++        String data = e.optString("data");
++        if (data.isEmpty()) return;
++        try {
++            byte[] b = Base64.decode(data, Base64.DEFAULT);
++            Bitmap bm = BitmapFactory.decodeByteArray(b, 0, b.length);
++            if (bm == null) return;
++            ImageView iv = new ImageView(this);
++            iv.setImageBitmap(bm);
++            iv.setAdjustViewBounds(true);
++            iv.setBackground(Sol.box(this, 0, Sol.LINE));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Sol.dp(this, 240), -2);
++            lp.topMargin = Sol.dp(this, 8);
++            chat.addView(iv, lp);
++        } catch (Exception ignored) { }
++    }
++
++    private void permission(JSONObject e) {
++        lastText = null;
++        LinearLayout card = new LinearLayout(this);
++        card.setOrientation(LinearLayout.VERTICAL);
++        card.setBackground(Sol.box(this, Sol.SURFACE, Sol.RED));
++        int p = Sol.dp(this, 10);
++        card.setPadding(p, p, p, p);
++        card.addView(Sol.kicker(this, getString(R.string.sol_agent_asks)));
++        card.addView(Sol.text(this, e.optString("title"), 14, Sol.TEXT, true));
++        TextView note = Sol.text(this, "", 12, Sol.DIM, false);
++        LinearLayout btns = new LinearLayout(this);
++        String rid = e.optString("request_id");
++        View allow = Sol.primaryButton(this, getString(R.string.sol_agent_allow));
++        View deny = Sol.outlineButton(this, getString(R.string.sol_agent_deny));
++        allow.setOnClickListener(v -> answer(rid, true, note, btns));
++        deny.setOnClickListener(v -> answer(rid, false, note, btns));
++        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(0, -2, 1);
++        al.rightMargin = Sol.dp(this, 8);
++        btns.addView(allow, al);
++        btns.addView(deny, new LinearLayout.LayoutParams(0, -2, 1));
++        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, -2);
++        bl.topMargin = Sol.dp(this, 8);
++        card.addView(btns, bl);
++        card.addView(note);
++        chat.addView(card, row());
++    }
++
++    private void setRunning(boolean on) {
++        running = on;
++        stopBtn.setVisibility(on ? View.VISIBLE : View.GONE);
++        followRow.setVisibility(on || ended ? View.GONE : View.VISIBLE);
++        if (on && working == null) {
++            working = Sol.text(this, getString(R.string.sol_agent_working), 11, Sol.DIM, false);
++            chat.addView(working, row());
++        }
++        if (working != null) {
++            chat.removeView(working);
++            if (on) chat.addView(working, row()); else working = null;
++        }
++    }
++
++    private void toast(String s) { ui.post(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }
++}
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index fc15f928..740e79af 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -64,6 +64,7 @@ public class DevicesActivity extends Activity {
+         boolean asleep, wakeable; // offline but known; a waker is online to wake it
+         boolean sleepOk, direct; // host can sleep (/info "sleep":1); path from /status
+         String relay = "";       // relay name from /status, only while relayed
++        JSONArray agents;        // /info "agents" (Agent mode on): [{id, label}]
+         @Override public String toString() { return name + "  (" + os + ")"; }
+     }
+ 
+@@ -400,6 +401,7 @@ public class DevicesActivity extends Activity {
+                     d.ip = ip;
+                     d.name = ir.json.optString("name", pr.optString("name", ip));
+                     d.os = ir.json.optString("os", pr.optString("os", ""));
++                    d.agents = ir.json.optJSONArray("agents");
+                     d.sleepOk = ir.json.optInt("sleep", 0) == 1 || ir.json.optBoolean("sleep");
+                     d.direct = pr.optBoolean("direct");
+                     d.relay = pr.isNull("relay_name") ? "" : pr.optString("relay_name", "");
+@@ -552,9 +554,20 @@ public class DevicesActivity extends Activity {
+         });
+     }
+ 
++    /** AgentActivity's "Watch": the normal stream to that host. */
++    @Override
++    protected void onActivityResult(int req, int res, Intent data) {
++        super.onActivityResult(req, res, data);
++        String ip = req == 7 && res == RESULT_OK && data != null ? data.getStringExtra("watch_ip") : null;
++        for (int i = 0; ip != null && i < adapter.getCount(); i++) {
++            if (ip.equals(adapter.getItem(i).ip)) { connect(adapter.getItem(i)); return; }
++        }
++    }
++
+     private void menu(Device d) {
+         List<Integer> acts = new ArrayList<>();
+         acts.add(R.string.sol_use_controller);
++        if (d.agents != null && d.agents.length() > 0) acts.add(R.string.sol_do_for_me);
+         acts.add(R.string.sol_restart);
+         acts.add(R.string.sol_shut_down);
+         if (d.sleepOk) acts.add(R.string.sol_sleep);
+@@ -566,6 +579,11 @@ public class DevicesActivity extends Activity {
+                 startActivity(new Intent(this, PadActivity.class).putExtra("ip", d.ip).putExtra("name", d.name));
+                 return;
+             }
++            if (a == R.string.sol_do_for_me) {
++                startActivityForResult(new Intent(this, AgentActivity.class).putExtra("ip", d.ip).putExtra("name", d.name)
++                        .putExtra("agents", d.agents.toString()), 7);
++                return;
++            }
+             int msg = a == R.string.sol_restart ? R.string.sol_confirm_restart
+                     : a == R.string.sol_shut_down ? R.string.sol_confirm_shutdown : R.string.sol_confirm_sleep;
+             new AlertDialog.Builder(this).setMessage(getString(msg, d.name))
+diff --git a/app/src/main/java/com/solinear/SolinearNet.java b/app/src/main/java/com/solinear/SolinearNet.java
+index 3e1e9616..f6a440c4 100644
+--- a/app/src/main/java/com/solinear/SolinearNet.java
++++ b/app/src/main/java/com/solinear/SolinearNet.java
+@@ -21,7 +21,8 @@ public class SolinearNet {
+     public static class Result {
+         public final int code; // 0 = no HTTP answer
+         public final JSONObject json; // never null
+-        Result(int code, JSONObject json) { this.code = code; this.json = json; }
++        public final String raw; // the body as sent (a JSON array for /agent/events)
++        Result(int code, JSONObject json, String raw) { this.code = code; this.json = json; this.raw = raw; }
+         public boolean ok() { return code >= 200 && code < 300; }
+     }
+ 
+@@ -46,7 +47,7 @@ public class SolinearNet {
+     }
+ 
+     public Result call(String method, String path, JSONObject body, int timeoutMs) {
+-        if (base == null) return new Result(0, new JSONObject()); // node not started yet
++        if (base == null) return new Result(0, new JSONObject(), ""); // node not started yet
+         OkHttpClient c = HTTP.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build();
+         Request.Builder rb = new Request.Builder().url(base + path).header("Authorization", "Bearer " + token);
+         if (method.equals("GET")) {
+@@ -58,9 +59,9 @@ public class SolinearNet {
+             String s = r.body() != null ? r.body().string() : "";
+             JSONObject j;
+             try { j = new JSONObject(s); } catch (Exception e) { j = new JSONObject(); }
+-            return new Result(r.code(), j);
++            return new Result(r.code(), j, s);
+         } catch (Exception e) {
+-            return new Result(0, new JSONObject());
++            return new Result(0, new JSONObject(), "");
+         }
+     }
+ }
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index dcc9c6f9..e1b0e30b 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -235,4 +235,23 @@
+     <string name="sol_ss_failed">截圖失敗</string>
+     <string name="sol_ss_saved">截圖已儲存到相簿</string>
+     <string name="sol_vm_show">顯示滑鼠</string>
++    <string name="sol_do_for_me">幫我做</string>
++    <string name="sol_agent_pick">選擇助理</string>
++    <string name="sol_agent_hint">要它做什麼？例如：把相片依日期重新命名</string>
++    <string name="sol_agent_send">送出</string>
++    <string name="sol_agent_stop">停止</string>
++    <string name="sol_agent_watch">觀看</string>
++    <string name="sol_agent_follow_hint">追問或補充</string>
++    <string name="sol_agent_allow">允許</string>
++    <string name="sol_agent_deny">拒絕</string>
++    <string name="sol_agent_allowed">已允許</string>
++    <string name="sol_agent_denied">已拒絕</string>
++    <string name="sol_agent_asks">請求許可</string>
++    <string name="sol_agent_done">完成</string>
++    <string name="sol_agent_stopped">已停止</string>
++    <string name="sol_agent_error">發生問題：%1$s</string>
++    <string name="sol_agent_off">%1$s 尚未開啟代理模式。請在那台電腦的 Solinear 設定中開啟。</string>
++    <string name="sol_agent_busy">那台電腦正在執行另一項工作。</string>
++    <string name="sol_agent_working">處理中…</string>
++    <string name="sol_agent_lost">連線中斷，重試中…</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index d5ae3beb..e9d1867e 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -240,4 +240,23 @@
+     <string name="sol_ss_failed">Screenshot failed</string>
+     <string name="sol_ss_saved">Screenshot saved to Photos</string>
+     <string name="sol_vm_show">Show the mouse</string>
++    <string name="sol_do_for_me">Do it for me</string>
++    <string name="sol_agent_pick">Which assistant</string>
++    <string name="sol_agent_hint">What should it do? For example: rename my photos by date</string>
++    <string name="sol_agent_send">Send</string>
++    <string name="sol_agent_stop">Stop</string>
++    <string name="sol_agent_watch">Watch</string>
++    <string name="sol_agent_follow_hint">Ask a follow-up</string>
++    <string name="sol_agent_allow">Allow</string>
++    <string name="sol_agent_deny">Deny</string>
++    <string name="sol_agent_allowed">Allowed</string>
++    <string name="sol_agent_denied">Denied</string>
++    <string name="sol_agent_asks">Asks permission</string>
++    <string name="sol_agent_done">Done</string>
++    <string name="sol_agent_stopped">Stopped</string>
++    <string name="sol_agent_error">Problem: %1$s</string>
++    <string name="sol_agent_off">Agent mode is off on %1$s. Turn it on in Solinear\'s settings there.</string>
++    <string name="sol_agent_busy">That computer is already running a task.</string>
++    <string name="sol_agent_working">Working…</string>
++    <string name="sol_agent_lost">Connection lost. Trying again…</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

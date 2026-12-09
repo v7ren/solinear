@@ -1,0 +1,57 @@
+From 7b25facde78a1e83e0e81b52b8123ea186578217 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 03:33:26 +0800
+Subject: [PATCH 20/51] Clipboard: on the first read of a stream, a phone copy
+ made since the last sync wins over the host's
+
+---
+ .../java/com/solinear/stream/HostClipboard.java  | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/HostClipboard.java b/app/src/main/java/com/solinear/stream/HostClipboard.java
+index 21850412..aea10103 100644
+--- a/app/src/main/java/com/solinear/stream/HostClipboard.java
++++ b/app/src/main/java/com/solinear/stream/HostClipboard.java
+@@ -18,6 +18,7 @@ import org.json.JSONObject;
+ final class HostClipboard {
+     private static final int POLL_MS = 3000, MAX = 1 << 20;
+     private static String last; // newline-normalised text both sides had last; survives a stream restart
++    private boolean first = true; // first read of this stream: a phone copy made since the last sync wins over the host's
+ 
+     private final ClipboardManager cm;
+     private final String ip;
+@@ -51,11 +52,17 @@ final class HostClipboard {
+         return t == null ? "" : t.toString().replace("\r\n", "\n");
+     }
+ 
++    private String phoneText() {
++        try {
++            ClipData d = cm.getPrimaryClip();
++            return d != null && d.getItemCount() > 0 ? norm(d.getItemAt(0).getText()) : "";
++        } catch (Exception e) { return ""; } // no clipboard access right now (not focused)
++    }
++
+     /** The phone copied something: send it to the host. */
+     private void push() {
+         try {
+-            ClipData d = cm.getPrimaryClip();
+-            String t = d != null && d.getItemCount() > 0 ? norm(d.getItemAt(0).getText()) : "";
++            String t = phoneText();
+             if (t.isEmpty() || t.length() > MAX || t.equals(last)) return;
+             last = t;
+             new Thread(() -> {
+@@ -72,6 +79,11 @@ final class HostClipboard {
+         String t = r.ok() ? norm(r.json.optString("text", "")) : "";
+         if (t.isEmpty()) return;
+         ui.post(() -> {
++            if (first) {
++                first = false;
++                String phone = phoneText();
++                if (!phone.isEmpty() && !phone.equals(last)) { push(); return; }
++            }
+             if (t.equals(last)) return;
+             last = t;
+             try { cm.setPrimaryClip(ClipData.newPlainText("Host", t)); } catch (Exception ignored) {}
+-- 
+2.51.1.windows.1
+

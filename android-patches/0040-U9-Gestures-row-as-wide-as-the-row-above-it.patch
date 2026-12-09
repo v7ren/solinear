@@ -1,0 +1,25 @@
+From 7cdd8f66a1eea0fa92b524d286c69d8fbc81e80d Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:03:43 +0800
+Subject: [PATCH 40/51] U9: Gestures row as wide as the row above it
+
+---
+ app/src/main/java/com/solinear/stream/StreamControls.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 4ad24669..37d64975 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -412,7 +412,7 @@ public class StreamControls {
+         panel.addView(pathLine);
+         panel.addView(link(s(R.string.sol_sc_why), () -> new AlertDialog.Builder(game).setTitle(R.string.sol_sc_why).setMessage(whyLaggy())
+                 .setPositiveButton(android.R.string.ok, null).show()));
+-        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+         gl.topMargin = dp(6);
+         panel.addView(link(s(R.string.sol_sc_gestures), closing(() -> gestures.setVisibility(View.VISIBLE))), gl);
+ 
+-- 
+2.51.1.windows.1
+

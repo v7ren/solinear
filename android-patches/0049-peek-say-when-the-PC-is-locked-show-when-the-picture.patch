@@ -1,0 +1,65 @@
+From 11febeb5b081717cc0b5fbc6c9d35441560953c2 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:35:00 +0800
+Subject: [PATCH 49/51] peek: say when the PC is locked, show when the picture
+ was taken
+
+---
+ app/src/main/java/com/solinear/PeekActivity.java    | 6 +++++-
+ app/src/main/res/values-zh-rTW/sol_peek_strings.xml | 2 ++
+ app/src/main/res/values/sol_peek_strings.xml        | 2 ++
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/PeekActivity.java b/app/src/main/java/com/solinear/PeekActivity.java
+index 570ed886..c4cf5b4d 100644
+--- a/app/src/main/java/com/solinear/PeekActivity.java
++++ b/app/src/main/java/com/solinear/PeekActivity.java
+@@ -62,18 +62,22 @@ public class PeekActivity extends Activity {
+         status.setText(R.string.sol_peek_loading);
+         new Thread(() -> {
+             Bitmap bmp = null;
++            boolean locked = false;
+             try {
+                 SolinearNet.Result r = net.call("GET", "/peer/" + ip + "/agent/peek", null, 20000);
++                locked = r.code == 409;
+                 byte[] jpg = r.ok() ? Base64.decode(r.json.optString("image"), Base64.DEFAULT) : new byte[0];
+                 bmp = BitmapFactory.decodeByteArray(jpg, 0, jpg.length);
+             } catch (Exception e) { Diag.detail(e.toString()); }
+             Bitmap shown = bmp;
++            boolean isLocked = locked;
+             ui.post(() -> {
+                 busy = false;
+                 if (isFinishing()) return;
+                 refresh.setEnabled(true);
+                 if (shown != null) pic.setImageBitmap(shown);
+-                status.setText(shown != null ? "" : getString(R.string.sol_peek_failed));
++                status.setText(shown != null ? getString(R.string.sol_peek_taken, android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date()))
++                        : getString(isLocked ? R.string.sol_peek_locked : R.string.sol_peek_failed));
+             });
+         }).start();
+     }
+diff --git a/app/src/main/res/values-zh-rTW/sol_peek_strings.xml b/app/src/main/res/values-zh-rTW/sol_peek_strings.xml
+index 6b530b2c..7a67d94a 100644
+--- a/app/src/main/res/values-zh-rTW/sol_peek_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_peek_strings.xml
+@@ -3,4 +3,6 @@
+     <string name="sol_peek">看一眼</string>
+     <string name="sol_peek_loading">正在查看畫面…</string>
+     <string name="sol_peek_failed">無法取得畫面。請確認電腦已開機，然後按「重新整理」。</string>
++    <string name="sol_peek_locked">那台電腦已鎖定，或正顯示安全畫面。</string>
++    <string name="sol_peek_taken">拍攝時間 %1$s</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_peek_strings.xml b/app/src/main/res/values/sol_peek_strings.xml
+index b46d5d45..50d7eda9 100644
+--- a/app/src/main/res/values/sol_peek_strings.xml
++++ b/app/src/main/res/values/sol_peek_strings.xml
+@@ -3,4 +3,6 @@
+     <string name="sol_peek">Peek</string>
+     <string name="sol_peek_loading">Looking at the screen…</string>
+     <string name="sol_peek_failed">Couldn\'t get a picture of the screen. Check that the computer is on and try Refresh.</string>
++    <string name="sol_peek_locked">That PC is locked or showing a secure screen.</string>
++    <string name="sol_peek_taken">Taken at %1$s</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

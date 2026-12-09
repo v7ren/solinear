@@ -1,0 +1,101 @@
+From d6f1b9437fbb51c04d9efc899a57de8596ba79dd Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 05:27:51 +0800
+Subject: [PATCH 27/51] Controller screen: empty space on the macro pad and
+ controller tabs works as a trackpad; a second finger aims while a control is
+ held
+
+---
+ .../main/java/com/solinear/PadActivity.java   | 49 ++++++++++++++-----
+ 1 file changed, 38 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/PadActivity.java b/app/src/main/java/com/solinear/PadActivity.java
+index e7438952..e2f5b895 100644
+--- a/app/src/main/java/com/solinear/PadActivity.java
++++ b/app/src/main/java/com/solinear/PadActivity.java
+@@ -81,8 +81,8 @@ public class PadActivity extends Activity {
+         FrameLayout body = new FrameLayout(this);
+         pages[0] = trackpad();
+         pages[1] = numpad();
+-        pages[2] = new GamePadView(this, padListener(), GamePadView.PAD);
+-        pages[3] = new GamePadView(this, padListener(), GamePadView.CONTROLLER_KEYS);
++        pages[2] = overTrackpad(new GamePadView(this, padListener(), GamePadView.PAD));
++        pages[3] = overTrackpad(new GamePadView(this, padListener(), GamePadView.CONTROLLER_KEYS));
+         for (View v : pages) body.addView(v, new FrameLayout.LayoutParams(-1, -1));
+         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+         setContentView(root);
+@@ -141,13 +141,27 @@ public class PadActivity extends Activity {
+ 
+     private void button(String b, boolean down) { ev("button", "b", b, "down", down); }
+ 
++    private float flx, fly, ffx, ffy, fmoved; // the free finger (see freeFinger)
++    private long ft0;
++
+     private GamePadView.Listener padListener() {
+         return new GamePadView.Listener() {
+             public void key(short vk, boolean down) { PadActivity.this.key(vk, down); }
+             public void mouseButton(byte b, boolean down) { button(b == 1 ? "left" : b == 2 ? "middle" : "right", down); }
+             public void scroll(int notches) { ev("scroll", "dy", notches); }
+             public void mouseMove(short dx, short dy) { ev("move", "dx", (int) dx, "dy", (int) dy); }
+-            public void freeFinger(int phase, float x, float y, long time) { }
++            public void freeFinger(int phase, float x, float y, long time) { // a 2nd finger on empty space while a control is held
++                if (phase == 0) { flx = x; fly = y; ffx = ffy = fmoved = 0; ft0 = time; return; }
++                float dx = x - flx, dy = y - fly;
++                flx = x; fly = y;
++                fmoved += Math.abs(dx) + Math.abs(dy);
++                float m = 1.2f + Math.min((float) Math.hypot(dx, dy) / 12f, 2f);
++                ffx += dx * m; ffy += dy * m;
++                int mx = (int) ffx, my = (int) ffy;
++                ffx -= mx; ffy -= my;
++                if (mx != 0 || my != 0) ev("move", "dx", mx, "dy", my);
++                if (phase == 2 && fmoved < Sol.dp(PadActivity.this, 8) && time - ft0 < 250) { button("left", true); button("left", false); }
++            }
+             public void close() { show(0); }
+             public void language() { PadActivity.this.key(0x5B, true); PadActivity.this.key(0x20, true); PadActivity.this.key(0x20, false); PadActivity.this.key(0x5B, false); }
+             public void gyro(float x, float y, float z) { // aim with the phone
+@@ -164,7 +178,27 @@ public class PadActivity extends Activity {
+     private View trackpad() {
+         LinearLayout col = new LinearLayout(this);
+         col.setOrientation(LinearLayout.VERTICAL);
+-        View pad = new View(this) {
++        View pad = touchSurface();
++        pad.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
++        col.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
++        LinearLayout btns = new LinearLayout(this);
++        btns.addView(hold(getString(R.string.sol_pad_left_click), v -> button("left", true), v -> button("left", false)), new LinearLayout.LayoutParams(0, Sol.dp(this, 52), 1));
++        btns.addView(hold(getString(R.string.sol_pad_right_click), v -> button("right", true), v -> button("right", false)), new LinearLayout.LayoutParams(0, Sol.dp(this, 52), 1));
++        col.addView(btns);
++        return col;
++    }
++
++    /** A pad page with a trackpad under it: empty space moves the mouse, taps click, two fingers scroll. */
++    private View overTrackpad(GamePadView pad) {
++        android.widget.FrameLayout f = new android.widget.FrameLayout(this);
++        f.addView(touchSurface(), -1, -1);
++        f.addView(pad, -1, -1);
++        return f;
++    }
++
++    /** One finger: relative mouse with a little acceleration, tap = left click; two: scroll, two-finger tap = right click. */
++    private View touchSurface() {
++        return new View(this) {
+             private float lx, ly, fx, fy, moved, sy;
+             private int most;
+             private long t0;
+@@ -208,13 +242,6 @@ public class PadActivity extends Activity {
+                 button(b, false);
+             }
+         };
+-        pad.setBackground(Sol.box(this, Sol.WELL, Sol.LINE));
+-        col.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
+-        LinearLayout btns = new LinearLayout(this);
+-        btns.addView(hold(getString(R.string.sol_pad_left_click), v -> button("left", true), v -> button("left", false)), new LinearLayout.LayoutParams(0, Sol.dp(this, 52), 1));
+-        btns.addView(hold(getString(R.string.sol_pad_right_click), v -> button("right", true), v -> button("right", false)), new LinearLayout.LayoutParams(0, Sol.dp(this, 52), 1));
+-        col.addView(btns);
+-        return col;
+     }
+ 
+     private TextView hold(String label, View.OnClickListener down, View.OnClickListener up) {
+-- 
+2.51.1.windows.1
+

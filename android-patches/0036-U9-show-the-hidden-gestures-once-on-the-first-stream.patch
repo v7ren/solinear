@@ -1,0 +1,145 @@
+From d7bc4ef01790e2e509074b822d4d4c489f0c8499 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 08:56:44 +0800
+Subject: [PATCH 36/51] U9: show the hidden gestures once on the first stream,
+ and again from the menu
+
+---
+ .../com/solinear/stream/StreamControls.java   | 59 +++++++++++++++++--
+ .../main/res/values-zh-rTW/sol_strings.xml    |  5 ++
+ app/src/main/res/values/sol_strings.xml       |  5 ++
+ 3 files changed, 63 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 6c9e5233..a3432c3c 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -70,6 +70,7 @@ public class StreamControls {
+     private boolean gpArrived;
+     private final FrameLayout scrim;
+     private final LinearLayout panel;
++    private final View gestures;
+     private int mods;
+     private final HostClipboard clip;
+     private TextView pathLine;
+@@ -199,6 +200,41 @@ public class StreamControls {
+         root.addView(scrim, new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+         buildPanel();
++
++        gestures = buildGestures();
++        root.addView(gestures, new FrameLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        // marked seen on "Got it", not on show: a quality or screen change restarts Game
++        gestures.setVisibility(sp.getBoolean("gestures_seen", false) ? View.GONE : View.VISIBLE);
++    }
++
++    /** The hidden gestures, over the stream: once on the first stream, and again from the menu. */
++    private View buildGestures() {
++        LinearLayout col = new LinearLayout(game);
++        col.setOrientation(LinearLayout.VERTICAL);
++        col.setGravity(Gravity.CENTER);
++        col.setPadding(dp(32), dp(20), dp(32), dp(20));
++        for (int id : new int[]{R.string.sol_sc_gesture_kb, R.string.sol_sc_gesture_back, R.string.sol_sc_gesture_mouse}) {
++            TextView line = Sol.text(game, s(id), 14, Sol.TEXT, false);
++            line.setGravity(Gravity.CENTER);
++            line.setPadding(0, 0, 0, dp(16));
++            col.addView(line);
++        }
++        View ok = Sol.primaryButton(game, s(R.string.sol_sc_got_it));
++        ok.setMinimumHeight(dp(48));
++        ok.setOnClickListener(v -> closeGestures());
++        col.addView(ok, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        ScrollView sv = new ScrollView(game);
++        sv.setFillViewport(true);
++        sv.setBackgroundColor(0xE6000000);
++        sv.setClickable(true); // nothing reaches the stream behind it
++        sv.addView(col);
++        return sv;
++    }
++
++    private void closeGestures() {
++        gestures.setVisibility(View.GONE);
++        sp.edit().putBoolean("gestures_seen", true).apply();
+     }
+ 
+     /** Finger events on the picture, from Game; true if consumed. */
+@@ -239,6 +275,7 @@ public class StreamControls {
+ 
+     /** Back closes the sheet, keyboard or game pad; with none open it opens the menu. */
+     public boolean onBack() {
++        if (gestures.getVisibility() == View.VISIBLE) { closeGestures(); return true; }
+         if (scrim.getVisibility() == View.VISIBLE) { closeSheet(); return true; }
+         if (keyBar.isOpen()) { keyBar.close(); return true; }
+         if (pad.getVisibility() == View.VISIBLE) { pad.releaseAll(); pad.setVisibility(View.GONE); return true; }
+@@ -336,12 +373,11 @@ public class StreamControls {
+         pathLine = Sol.text(game, s(R.string.sol_sc_checking), 13, Sol.TEXT, true);
+         pathLine.setPadding(0, dp(2), 0, dp(4));
+         panel.addView(pathLine);
+-        TextView why = Sol.text(game, s(R.string.sol_sc_why) + "  ›", 12, 0xFFDDDDDD, false);
+-        why.setPadding(dp(10), dp(9), dp(10), dp(9));
+-        why.setBackground(Sol.pressable(game, 0, Sol.PRESSED, 0xFF333333));
+-        why.setOnClickListener(v -> new AlertDialog.Builder(game).setTitle(R.string.sol_sc_why).setMessage(whyLaggy())
+-                .setPositiveButton(android.R.string.ok, null).show());
+-        panel.addView(why);
++        panel.addView(link(s(R.string.sol_sc_why), () -> new AlertDialog.Builder(game).setTitle(R.string.sol_sc_why).setMessage(whyLaggy())
++                .setPositiveButton(android.R.string.ok, null).show()));
++        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        gl.topMargin = dp(6);
++        panel.addView(link(s(R.string.sol_sc_gestures), closing(() -> gestures.setVisibility(View.VISIBLE))), gl);
+ 
+         List<View> acts = new ArrayList<>();
+         acts.add(tile("✕", s(R.string.sol_sc_quit), true, () -> game.finish()));
+@@ -624,6 +660,17 @@ public class StreamControls {
+         return t;
+     }
+ 
++    /** A bordered "label  ›" row. */
++    private View link(String label, Runnable click) {
++        TextView t = Sol.text(game, label + "  ›", 12, 0xFFDDDDDD, false);
++        t.setPadding(dp(10), dp(9), dp(10), dp(9));
++        t.setMinHeight(dp(48));
++        t.setGravity(Gravity.CENTER_VERTICAL);
++        t.setBackground(Sol.pressable(game, 0, Sol.PRESSED, 0xFF333333));
++        t.setOnClickListener(v -> click.run());
++        return t;
++    }
++
+     private static TextView label(View tile) { return (TextView) ((LinearLayout) tile).getChildAt(1); }
+ 
+     private View section(String title) {
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index 239cfe14..20a18914 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -157,6 +157,11 @@
+     <string name="sol_sc_close">✕ 關閉</string>
+     <string name="sol_sc_checking">正在檢查連線…</string>
+     <string name="sol_sc_why">為什麼會卡？</string>
++    <string name="sol_sc_gestures">手勢</string>
++    <string name="sol_sc_gesture_kb">三指輕點：開啟鍵盤</string>
++    <string name="sol_sc_gesture_back">返回鍵／手勢：開啟選單</string>
++    <string name="sol_sc_gesture_mouse">環形滑鼠：拖曳中間移動游標，點兩側按左右鍵，下方圓點開啟選單</string>
++    <string name="sol_sc_got_it">知道了</string>
+     <string name="sol_sc_quit">中斷連線</string>
+     <string name="sol_sc_screen">螢幕</string>
+     <string name="sol_sc_screenshot">截圖</string>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index b6b76ebe..c6684d7c 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -162,6 +162,11 @@
+     <string name="sol_sc_close">✕ CLOSE</string>
+     <string name="sol_sc_checking">Checking the connection…</string>
+     <string name="sol_sc_why">Why is it laggy?</string>
++    <string name="sol_sc_gestures">Gestures</string>
++    <string name="sol_sc_gesture_kb">Three-finger tap: keyboard</string>
++    <string name="sol_sc_gesture_back">Back: menu</string>
++    <string name="sol_sc_gesture_mouse">Ring mouse: drag the middle to move, tap the sides to click, bottom dot for the menu</string>
++    <string name="sol_sc_got_it">Got it</string>
+     <string name="sol_sc_quit">Disconnect</string>
+     <string name="sol_sc_screen">Screen</string>
+     <string name="sol_sc_screenshot">Screenshot</string>
+-- 
+2.51.1.windows.1
+

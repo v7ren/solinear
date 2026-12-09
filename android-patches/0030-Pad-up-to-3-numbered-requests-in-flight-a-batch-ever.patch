@@ -1,0 +1,131 @@
+From a7c2b6dae83627484714564a770e6605efb21015 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 05:40:46 +0800
+Subject: [PATCH 30/51] Pad: up to 3 numbered requests in flight, a batch every
+ 8 ms
+
+---
+ .../main/java/com/solinear/PadActivity.java   | 79 ++++++++++++++-----
+ 1 file changed, 58 insertions(+), 21 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/PadActivity.java b/app/src/main/java/com/solinear/PadActivity.java
+index e2f5b895..91ed2602 100644
+--- a/app/src/main/java/com/solinear/PadActivity.java
++++ b/app/src/main/java/com/solinear/PadActivity.java
+@@ -21,21 +21,34 @@ import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+ import java.util.ArrayList;
++import java.util.UUID;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.TimeUnit;
+ 
+ /**
+  * The phone as a desk controller (no stream): trackpad, numpad, macro pad and a keys-and-mouse controller.
+- * Everything goes to the host agent as POST /peer/&lt;ip&gt;/agent/input {events:[...]}, one request at a time;
+- * movement and scrolling are merged while a request is in flight.
++ * Everything goes to the host agent as POST /peer/&lt;ip&gt;/agent/input {sid, seq, events:[...]}: a batch every
++ * ~8 ms while there is input, up to 3 requests in flight (the host applies them in seq order); movement and
++ * scrolling are merged while they wait in the queue.
+  */
+ public class PadActivity extends Activity {
+     private static final int MAX_QUEUE = 256;
+     private final ArrayList<JSONObject> q = new ArrayList<>();
+-    private boolean busy;
++    private static final int MAX_INFLIGHT = 3;
++    private static final long TICK_MS = 8;
++    private final ScheduledExecutorService sched = Executors.newSingleThreadScheduledExecutor();
++    private final ExecutorService pool = Executors.newFixedThreadPool(MAX_INFLIGHT);
++    private final String sid = UUID.randomUUID().toString();
++    private long seq, lastSend; // guarded by q
++    private int inflight; // guarded by q
++    private boolean ticking; // a tick is scheduled; guarded by q
+     private final Handler ui = new Handler(Looper.getMainLooper());
+     private String ip, name;
+     private TextView status;
+     private int tab;
+-    private boolean noInput; // the host answered 404: its agent has no /input yet
++    private volatile boolean noInput; // the host answered 404: its agent has no /input yet
+     private final View[] pages = new View[4];
+     private float gx, gy;
+ 
+@@ -108,33 +121,57 @@ public class PadActivity extends Activity {
+             for (int i = 0; i < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]);
+             synchronized (q) {
+                 JSONObject last = q.isEmpty() ? null : q.get(q.size() - 1);
+-                if (last != null && last.optString("t").equals(t) && (t.equals("move") || t.equals("scroll"))) { // merge while in flight
++                if (last != null && last.optString("t").equals(t) && (t.equals("move") || t.equals("scroll"))) { // merge while waiting
+                     for (int i = 0; i < kv.length; i += 2) last.put((String) kv[i], last.optInt((String) kv[i]) + (Integer) kv[i + 1]);
+                 } else if (q.size() < MAX_QUEUE || !(t.equals("move") || t.equals("scroll"))) {
+                     q.add(o);
+                 }
+-                if (busy || noInput) return;
+-                busy = true;
++                if (noInput || ticking) return;
++                ticking = true;
++                sched.schedule(this::tick, Math.max(0, lastSend + TICK_MS - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+             }
+-            new Thread(this::drain).start();
+         } catch (Exception ignored) { }
+     }
+ 
+-    private void drain() {
+-        while (true) {
+-            JSONArray a;
+-            synchronized (q) {
+-                if (q.isEmpty()) { busy = false; return; }
+-                a = new JSONArray(q);
+-                q.clear();
++    /** Sends what is queued (one numbered batch) unless 3 requests are already out; runs again while input remains. */
++    private void tick() {
++        JSONArray a = new JSONArray();
++        long n;
++        synchronized (q) {
++            ticking = false;
++            if (noInput) { q.clear(); return; }
++            if (q.isEmpty()) return;
++            if (inflight < MAX_INFLIGHT) {
++                int k = Math.min(q.size(), 256);
++                for (int i = 0; i < k; i++) a.put(q.get(i));
++                q.subList(0, k).clear();
++                n = ++seq;
++                inflight++;
++                lastSend = System.currentTimeMillis();
++                pool.execute(() -> send(a, n));
+             }
+-            SolinearNet.Result r;
+-            try { r = SolinearNet.get().call("POST", "/peer/" + ip + "/agent/input", new JSONObject().put("events", a), 3000); }
+-            catch (Exception e) { r = null; }
+-            boolean none = r != null && r.code == 404;
+-            if (none != noInput) { noInput = none; ui.post(this::note); }
+-            if (none) { synchronized (q) { q.clear(); busy = false; } return; }
++            if (!q.isEmpty()) { ticking = true; sched.schedule(this::tick, TICK_MS, TimeUnit.MILLISECONDS); }
++        }
++    }
++
++    private void send(JSONArray a, long n) {
++        SolinearNet.Result r;
++        try { r = SolinearNet.get().call("POST", "/peer/" + ip + "/agent/input", new JSONObject().put("sid", sid).put("seq", n).put("events", a), 3000); }
++        catch (Exception e) { r = null; }
++        boolean none = r != null && r.code == 404;
++        synchronized (q) {
++            inflight--;
++            if (none) q.clear();
++            if (!none && !q.isEmpty() && !ticking) { ticking = true; sched.schedule(this::tick, 0, TimeUnit.MILLISECONDS); }
+         }
++        if (none != noInput) { noInput = none; ui.post(this::note); }
++    }
++
++    @Override
++    protected void onDestroy() {
++        sched.shutdownNow();
++        pool.shutdownNow();
++        super.onDestroy();
+     }
+ 
+     private void key(int vk, boolean down) { ev("key", "vk", vk, "down", down); }
+-- 
+2.51.1.windows.1
+

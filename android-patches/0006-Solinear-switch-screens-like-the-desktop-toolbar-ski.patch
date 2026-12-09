@@ -1,8 +1,8 @@
 From 239d096f5c2690e6edc1f9057b9370e548aaeffa Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Mon, 30 Nov 2026 18:02:12 +0800
-Subject: [PATCH] Solinear: switch screens like the desktop toolbar (skip the
- current one, live Ctrl+Alt+Shift+F<n> when the size matches, else end the
+Subject: [PATCH 06/51] Solinear: switch screens like the desktop toolbar (skip
+ the current one, live Ctrl+Alt+Shift+F<n> when the size matches, else end the
  stream, ask the host, wait for its server and reconnect); say so when the
  host has one screen
 

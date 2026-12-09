@@ -1,0 +1,202 @@
+From a5e59905263ece95b4e2a37658d92b44700a30ca Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:41:26 +0800
+Subject: [PATCH 50/51] android: Activity item in the PC menu,
+ ActivityLogActivity (GET /activity)
+
+---
+ app/src/main/AndroidManifest.xml              |  1 +
+ .../com/solinear/ActivityLogActivity.java     | 96 +++++++++++++++++++
+ .../java/com/solinear/DevicesActivity.java    |  2 +
+ .../values-zh-rTW/sol_activity_strings.xml    | 18 ++++
+ .../main/res/values/sol_activity_strings.xml  | 18 ++++
+ 5 files changed, 135 insertions(+)
+ create mode 100644 app/src/main/java/com/solinear/ActivityLogActivity.java
+ create mode 100644 app/src/main/res/values-zh-rTW/sol_activity_strings.xml
+ create mode 100644 app/src/main/res/values/sol_activity_strings.xml
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 21ee8ae4..03187571 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -140,6 +140,7 @@
+         <activity android:name="com.solinear.AgentActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+         <activity android:name="com.solinear.PeekActivity" android:exported="false" />
++        <activity android:name="com.solinear.ActivityLogActivity" android:exported="false" />
+ 
+         <activity android:name="com.solinear.PadActivity" android:exported="false"
+             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+diff --git a/app/src/main/java/com/solinear/ActivityLogActivity.java b/app/src/main/java/com/solinear/ActivityLogActivity.java
+new file mode 100644
+index 00000000..b81205de
+--- /dev/null
++++ b/app/src/main/java/com/solinear/ActivityLogActivity.java
+@@ -0,0 +1,96 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.view.Gravity;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import com.limelight.R;
++import com.solinear.ui.Sol;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++/** "Activity": the last 50 things that happened on an owned computer (host GET /activity), newest first. */
++public class ActivityLogActivity extends Activity {
++    private final SolinearNet net = SolinearNet.get();
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private LinearLayout list;
++    private TextView status;
++
++    @Override
++    protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        String ip = getIntent().getStringExtra("ip");
++        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Sol.BG));
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        int p = Sol.dp(this, 12);
++        root.setPadding(p, p, p, p);
++        root.addView(Sol.text(this, getIntent().getStringExtra("name") + " · " + getString(R.string.sol_activity), 18, Sol.TEXT, true));
++        status = Sol.text(this, getString(R.string.sol_activity_loading), 13, Sol.DIM, false);
++        root.addView(status);
++        list = new LinearLayout(this);
++        list.setOrientation(LinearLayout.VERTICAL);
++        ScrollView sv = new ScrollView(this);
++        sv.addView(list);
++        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
++        LinearLayout row = new LinearLayout(this);
++        row.setGravity(Gravity.END);
++        Button back = Sol.outlineButton(this, getString(R.string.sol_back));
++        back.setOnClickListener(v -> finish());
++        row.addView(back);
++        root.addView(row);
++        root.setOnApplyWindowInsetsListener((v, in) -> { int[] i = Sol.barInsets(in); v.setPadding(p + i[0], p + in.getSystemWindowInsetTop(), p + i[1], p + i[2]); return in; });
++        setContentView(root);
++        new Thread(() -> {
++            JSONArray rows = null;
++            try {
++                SolinearNet.Result r = net.call("GET", "/peer/" + ip + "/agent/activity", null, 15000);
++                if (r.ok()) rows = new JSONArray(r.raw);
++            } catch (Exception e) { Diag.detail(e.toString()); }
++            JSONArray got = rows;
++            ui.post(() -> { if (!isFinishing()) show(got); });
++        }).start();
++    }
++
++    private static int label(String kind) {
++        switch (kind) {
++            case "stream_start": return R.string.sol_activity_stream_start;
++            case "stream_end": return R.string.sol_activity_stream_end;
++            case "guest_allow": return R.string.sol_activity_guest_allow;
++            case "guest_deny": return R.string.sol_activity_guest_deny;
++            case "guest_end": return R.string.sol_activity_guest_end;
++            case "file": return R.string.sol_activity_file;
++            case "link": return R.string.sol_activity_link;
++            case "peek": return R.string.sol_activity_peek;
++            case "agent": return R.string.sol_activity_agent;
++            case "ai": return R.string.sol_activity_ai;
++            case "wake": return R.string.sol_activity_wake;
++            default: return 0;
++        }
++    }
++
++    private void show(JSONArray rows) {
++        if (rows == null) { status.setText(R.string.sol_activity_failed); return; }
++        status.setText(R.string.sol_activity_empty);
++        status.setVisibility(rows.length() == 0 ? android.view.View.VISIBLE : android.view.View.GONE);
++        for (int i = rows.length() - 1; i >= 0 && list.getChildCount() < 50; i--) { // the host sends oldest first
++            JSONObject o = rows.optJSONObject(i);
++            if (o == null) continue;
++            int res = label(o.optString("kind"));
++            String what = (res != 0 ? getString(res) : o.optString("kind")) + (o.optString("detail").isEmpty() ? "" : " · " + o.optString("detail"));
++            String when = android.text.format.DateUtils.getRelativeTimeSpanString(o.optLong("t"), System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();
++            TextView who = Sol.text(this, o.optString("who"), 15, Sol.TEXT, true);
++            who.setPadding(0, Sol.dp(this, 10), 0, 0);
++            list.addView(who);
++            list.addView(Sol.text(this, what, 13, Sol.DIM, false));
++            list.addView(Sol.text(this, when, 12, Sol.DIM, false));
++        }
++    }
++}
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 174e838f..fe18ef56 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -643,6 +643,7 @@ public class DevicesActivity extends Activity {
+         List<Integer> acts = new ArrayList<>();
+         acts.add(R.string.sol_use_controller);
+         acts.add(R.string.sol_peek);
++        acts.add(R.string.sol_activity);
+         if (d.agents != null && d.agents.length() > 0) acts.add(R.string.sol_do_for_me);
+         acts.add(R.string.sol_restart);
+         acts.add(R.string.sol_shut_down);
+@@ -662,6 +663,7 @@ public class DevicesActivity extends Activity {
+                 startActivity(new Intent(this, PeekActivity.class).putExtra("ip", d.ip).putExtra("name", d.name));
+                 return;
+             }
++            if (a == R.string.sol_activity) { startActivity(new Intent(this, ActivityLogActivity.class).putExtra("ip", d.ip).putExtra("name", d.name)); return; }
+             if (a == R.string.sol_copy_diag) { copyDiag(d); return; }
+             if (a == R.string.sol_do_for_me) {
+                 startActivityForResult(new Intent(this, AgentActivity.class).putExtra("ip", d.ip).putExtra("name", d.name)
+diff --git a/app/src/main/res/values-zh-rTW/sol_activity_strings.xml b/app/src/main/res/values-zh-rTW/sol_activity_strings.xml
+new file mode 100644
+index 00000000..e7ed975b
+--- /dev/null
++++ b/app/src/main/res/values-zh-rTW/sol_activity_strings.xml
+@@ -0,0 +1,18 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_activity">活動紀錄</string>
++    <string name="sol_activity_loading">載入中…</string>
++    <string name="sol_activity_empty">目前沒有紀錄。</string>
++    <string name="sol_activity_failed">無法取得活動紀錄。電腦是否已開機，Solinear 是否為最新版？</string>
++    <string name="sol_activity_stream_start">已連線</string>
++    <string name="sol_activity_stream_end">已中斷連線</string>
++    <string name="sol_activity_guest_allow">訪客已獲准</string>
++    <string name="sol_activity_guest_deny">訪客被拒絕</string>
++    <string name="sol_activity_guest_end">訪客已結束</string>
++    <string name="sol_activity_file">傳來檔案</string>
++    <string name="sol_activity_link">傳來連結</string>
++    <string name="sol_activity_peek">看了螢幕</string>
++    <string name="sol_activity_agent">開始了代理任務</string>
++    <string name="sol_activity_ai">AI 指令</string>
++    <string name="sol_activity_wake">喚醒了這台電腦</string>
++</resources>
+diff --git a/app/src/main/res/values/sol_activity_strings.xml b/app/src/main/res/values/sol_activity_strings.xml
+new file mode 100644
+index 00000000..4d5488fd
+--- /dev/null
++++ b/app/src/main/res/values/sol_activity_strings.xml
+@@ -0,0 +1,18 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_activity">Activity</string>
++    <string name="sol_activity_loading">Loading…</string>
++    <string name="sol_activity_empty">Nothing yet.</string>
++    <string name="sol_activity_failed">Couldn\'t get the activity. Is the PC on and Solinear up to date?</string>
++    <string name="sol_activity_stream_start">connected</string>
++    <string name="sol_activity_stream_end">disconnected</string>
++    <string name="sol_activity_guest_allow">guest let in</string>
++    <string name="sol_activity_guest_deny">guest refused</string>
++    <string name="sol_activity_guest_end">guest ended</string>
++    <string name="sol_activity_file">sent files</string>
++    <string name="sol_activity_link">sent a link</string>
++    <string name="sol_activity_peek">looked at the screen</string>
++    <string name="sol_activity_agent">started an agent task</string>
++    <string name="sol_activity_ai">AI command</string>
++    <string name="sol_activity_wake">woke this PC</string>
++</resources>
+-- 
+2.51.1.windows.1
+

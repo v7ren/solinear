@@ -1,8 +1,9 @@
 From 5fc9ccd47bd9422e30d0141f6cb39bd40f5666ca Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Mon, 30 Nov 2026 17:54:38 +0800
-Subject: [PATCH] Solinear: a menu button above the keyboard button, and Back
- opens the menu, so the menu stays reachable with the ring mouse shrunk or off
+Subject: [PATCH 05/51] Solinear: a menu button above the keyboard button, and
+ Back opens the menu, so the menu stays reachable with the ring mouse shrunk
+ or off
 
 ---
  app/src/main/java/com/limelight/Game.java     |  5 +++-

@@ -1,0 +1,27 @@
+From 6a005e6de1ddfa4c8ee25cafc43f472eac8cc80d Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 03:39:38 +0800
+Subject: [PATCH 21/51] Tell the host who is streaming and this phone's privacy
+ picks (/session) before each stream
+
+---
+ app/src/main/java/com/solinear/DevicesActivity.java | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index af0a1394..a1197c59 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -701,6 +701,9 @@ public class DevicesActivity extends Activity {
+             info = http.getServerInfo(true);
+         }
+ 
++        // who is streaming (the host's "now streaming" popup) and this phone's privacy picks; older hosts ignore it
++        net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL)
++                .put("blackout", prefs.getBoolean("privacy_blackout", false)).put("lock", prefs.getBoolean("privacy_lock", false)), 10000);
+         status(getString(R.string.sol_granting));
+         SolinearNet.Result k = net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
+         if (k.ok() && k.json.optBoolean("restarted")) {
+-- 
+2.51.1.windows.1
+

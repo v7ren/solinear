@@ -1,0 +1,620 @@
+From b1041b12df161254b8b0cfd6cf2c4ffffb5cdd1a Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 03:30:13 +0800
+Subject: [PATCH 18/51] Stream: phone autocorrect, Windows logo key,
+ input-language button, clipboard sync, auto-reconnect, connection line and
+ Why is it laggy
+
+---
+ app/src/main/java/com/limelight/Game.java     |  30 +++++
+ .../video/MediaCodecDecoderRenderer.java      |   9 ++
+ .../java/com/solinear/stream/GamePadView.java |   6 +
+ .../com/solinear/stream/HostClipboard.java    |  80 ++++++++++++
+ .../java/com/solinear/stream/KeyBarView.java  | 120 +++++++++++++++++-
+ .../com/solinear/stream/StreamControls.java   |  77 ++++++++++-
+ 6 files changed, 316 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/stream/HostClipboard.java
+
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index b3d306a1..b910cb2f 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -1071,8 +1071,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         inputCaptureProvider.destroy();
+     }
+ 
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (solinearControls != null) solinearControls.onResume();
++    }
++
+     @Override
+     protected void onPause() {
++        if (solinearControls != null) solinearControls.onPause();
+         if (isFinishing()) {
+             // Stop any further input device notifications before we lose focus (and pointer capture)
+             if (controllerHandler != null) {
+@@ -1533,6 +1540,26 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         for (TouchContext c : touchContextMap) c.cancelTouch();
+     }
+ 
++    public MediaCodecDecoderRenderer getDecoderRenderer() { return decoderRenderer; }
++
++    private boolean wasUp; // Solinear: the stream came up at least once in this Game
++
++    /**
++     * Solinear: a stream that dropped on an error (never a quit, Back, menu Quit or the host ending it) starts again
++     * by itself, up to 3 times in a row; a stream that had come up resets the count. True if a retry was scheduled.
++     */
++    private boolean retryStream() {
++        int n = wasUp ? 0 : getIntent().getIntExtra("SolinearRetry", 0);
++        if (getIntent().getStringExtra("SolinearIp") == null || getIntent().getBooleanExtra("SolinearDemo", false)
++                || n >= 3 || isFinishing()) return false;
++        final android.content.Context app = getApplicationContext();
++        final Intent again = new Intent(getIntent()).putExtra("SolinearRetry", n + 1).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        Toast.makeText(app, "Reconnecting (" + (n + 1) + "/3)…", Toast.LENGTH_LONG).show();
++        finish();
++        new Handler(android.os.Looper.getMainLooper()).postDelayed(() -> app.startActivity(again), 1500L * (n + 1));
++        return true;
++    }
++
+     // Solinear: the menu's stream stats switch (Moonlight's performance overlay, live)
+     public void setPerfOverlay(boolean on) {
+         prefConfig.enablePerfOverlay = on;
+@@ -2325,6 +2352,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 if (!displayedFailureDialog) {
+                     displayedFailureDialog = true;
+                     LimeLog.severe(stage + " failed: " + errorCode);
++                    if (getIntent().getIntExtra("SolinearRetry", 0) > 0 && retryStream()) return; // a retry failing keeps retrying
+ 
+                     // If video initialization failed and the surface is still valid, display extra information for the user
+                     if (stage.contains("video") && streamView.getHolder().getSurface().isValid()) {
+@@ -2375,6 +2403,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                     // Display the error dialog if it was an unexpected termination.
+                     // Otherwise, just finish the activity immediately.
+                     if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
++                        if (retryStream()) return;
+                         String message;
+ 
+                         if (portTestResult != MoonBridge.ML_TEST_RESULT_INCONCLUSIVE && portTestResult != 0) {
+@@ -2472,6 +2501,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 }
+ 
+                 connected = true;
++                wasUp = true;
+                 connecting = false;
+                 updatePipAutoEnter();
+ 
+diff --git a/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java b/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
+index 5d4e44ec..91d0b6a6 100644
+--- a/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
++++ b/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
+@@ -104,6 +104,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
+     private long initialExceptionTimestamp;
+     private static final int EXCEPTION_REPORT_DELAY_MS = 3000;
+ 
++    public volatile float statLossPct, statDecodeMs, statHostMs; // Solinear: last ~2 s, see below
+     private VideoStats activeWindowVideoStats;
+     private VideoStats lastWindowVideoStats;
+     private VideoStats globalVideoStats;
+@@ -1372,6 +1373,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
+ 
+         // Flip stats windows roughly every second
+         if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
++            // Solinear: the in-stream "Why is it laggy?" reads these, overlay on or off
++            VideoStats two = new VideoStats();
++            two.add(lastWindowVideoStats);
++            two.add(activeWindowVideoStats);
++            statLossPct = two.totalFrames > 0 ? (float) two.framesLost / two.totalFrames * 100 : 0;
++            statDecodeMs = two.totalFramesReceived > 0 ? (float) two.decoderTimeMs / two.totalFramesReceived : 0;
++            statHostMs = two.framesWithHostProcessingLatency > 0
++                    ? (float) two.totalHostProcessingLatency / 10 / two.framesWithHostProcessingLatency : 0;
+             if (prefs.enablePerfOverlay) {
+                 VideoStats lastTwo = new VideoStats();
+                 lastTwo.add(lastWindowVideoStats);
+diff --git a/app/src/main/java/com/solinear/stream/GamePadView.java b/app/src/main/java/com/solinear/stream/GamePadView.java
+index bcd7e737..a68e5340 100644
+--- a/app/src/main/java/com/solinear/stream/GamePadView.java
++++ b/app/src/main/java/com/solinear/stream/GamePadView.java
+@@ -40,6 +40,7 @@ public class GamePadView extends FrameLayout {
+         /** a finger on the picture while another holds a control: 0 down, 1 move, 2 up (pad coordinates) */
+         void freeFinger(int phase, float x, float y, long time);
+         void close();
++        void language(); // switch the host's input language
+     }
+ 
+     private static final String PREF = "pad_layout";
+@@ -80,6 +81,11 @@ public class GamePadView extends FrameLayout {
+ 
+         // top right: edit and close
+         LinearLayout corner = new LinearLayout(c);
++        TextView lang = round(c, "A/中", "Switch the host's input language", v -> listener.language());
++        lang.setTextSize(10);
++        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34));
++        ll.rightMargin = Sol.dp(c, 10);
++        corner.addView(lang, ll);
+         corner.addView(round(c, "✎", "Edit the game pad", v -> setEditing(!editing)));
+         View x = round(c, "✕", "Close the game pad", v -> { setEditing(false); releaseAll(); listener.close(); });
+         LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34));
+diff --git a/app/src/main/java/com/solinear/stream/HostClipboard.java b/app/src/main/java/com/solinear/stream/HostClipboard.java
+new file mode 100644
+index 00000000..21850412
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/HostClipboard.java
+@@ -0,0 +1,80 @@
++package com.solinear.stream;
++
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++
++import com.solinear.SolinearNet;
++
++import org.json.JSONObject;
++
++/**
++ * Keeps the phone's clipboard text and the host's the same while the stream is in front, over the host agent's
++ * /clip/get and /clip/set: phone copies are pushed at once, the host's is read on resume and every few seconds
++ * (a host cannot tell us; Android also only lets the foreground app read the clipboard).
++ */
++final class HostClipboard {
++    private static final int POLL_MS = 3000, MAX = 1 << 20;
++    private static String last; // newline-normalised text both sides had last; survives a stream restart
++
++    private final ClipboardManager cm;
++    private final String ip;
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private final ClipboardManager.OnPrimaryClipChangedListener changed = this::push;
++    private final Runnable poll = new Runnable() {
++        @Override public void run() {
++            new Thread(HostClipboard.this::pull).start();
++            ui.postDelayed(this, POLL_MS);
++        }
++    };
++
++    HostClipboard(Context c, String hostIp) {
++        cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
++        ip = hostIp;
++    }
++
++    void start() {
++        if (cm == null) return;
++        cm.addPrimaryClipChangedListener(changed);
++        ui.post(poll);
++    }
++
++    void stop() {
++        if (cm == null) return;
++        cm.removePrimaryClipChangedListener(changed);
++        ui.removeCallbacks(poll);
++    }
++
++    private static String norm(CharSequence t) {
++        return t == null ? "" : t.toString().replace("\r\n", "\n");
++    }
++
++    /** The phone copied something: send it to the host. */
++    private void push() {
++        try {
++            ClipData d = cm.getPrimaryClip();
++            String t = d != null && d.getItemCount() > 0 ? norm(d.getItemAt(0).getText()) : "";
++            if (t.isEmpty() || t.length() > MAX || t.equals(last)) return;
++            last = t;
++            new Thread(() -> {
++                try {
++                    SolinearNet.get().call("POST", "/peer/" + ip + "/agent/clip/set", new JSONObject().put("text", t), 10000);
++                } catch (Exception ignored) {}
++            }).start();
++        } catch (Exception ignored) {} // no clipboard access right now (not focused)
++    }
++
++    /** Worker thread: the host's text, if it is new, becomes the phone's. */
++    private void pull() {
++        SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + ip + "/agent/clip/get", null, 5000);
++        String t = r.ok() ? norm(r.json.optString("text", "")) : "";
++        if (t.isEmpty()) return;
++        ui.post(() -> {
++            if (t.equals(last)) return;
++            last = t;
++            try { cm.setPrimaryClip(ClipData.newPlainText("Host", t)); } catch (Exception ignored) {}
++        });
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/KeyBarView.java b/app/src/main/java/com/solinear/stream/KeyBarView.java
+index 332f7a6b..c3eaef75 100644
+--- a/app/src/main/java/com/solinear/stream/KeyBarView.java
++++ b/app/src/main/java/com/solinear/stream/KeyBarView.java
+@@ -6,10 +6,12 @@ import android.content.SharedPreferences;
+ import android.content.res.Configuration;
+ import android.graphics.Canvas;
+ import android.graphics.Paint;
++import android.graphics.Path;
+ import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.StateListDrawable;
+ import android.os.Build;
+ import android.os.SystemClock;
++import android.text.Editable;
+ import android.text.InputType;
+ import android.view.Gravity;
+ import android.view.HapticFeedbackConstants;
+@@ -48,6 +50,7 @@ public class KeyBarView extends LinearLayout {
+     private static final int BG = 0xFF17172A, KEY = 0xFF24243A, KEY_DOWN = 0xFF4A4A6E;
+     private static final int[] MOD_VKS = {0xA2, 0xA0, 0xA4, 0x5B}; // Ctrl, Shift, Alt, Win
+     private static final String[] MOD_LABELS = {"Ctrl", "Shift", "Alt", "⊞"};
++    private static final String LANG = "A/中"; // host input language: Win+Space, Ctrl+Space on a Mac
+     private static final String BASE_CHARS = "`-=[]\\;',./";
+     private static final int[] BASE_VKS = {0xC0, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF};
+     private static final String[][] ABC_ROWS = {
+@@ -57,7 +60,7 @@ public class KeyBarView extends LinearLayout {
+             {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}};
+     private static final String[][] MORE_ROWS = {
+             {"F1", "F2", "F3", "F4", "F5", "F6"}, {"F7", "F8", "F9", "F10", "F11", "F12"},
+-            {"`", "Esc", "Tab", "PrtScr", "ScrLk", "Pause"}, {"", "▲", "", "Ins", "Home", "PgUp"},
++            {"`", "Esc", "Tab", "PrtScr", "ScrLk", "Pause"}, {LANG, "▲", "", "Ins", "Home", "PgUp"},
+             {"◀", "▼", "▶", "Del", "End", "PgDn"}, {"-", "=", "[", "]", "\\", ";", "'", ",", ".", "/"}};
+     // Mac host: same key codes, Mac names (the host maps Win to Command, Alt to Option). Shown in Mac order.
+     private static final int[] MAC_MOD_ORDER = {0, 2, 3, 1}; // Control, Option, Command, Shift
+@@ -66,7 +69,7 @@ public class KeyBarView extends LinearLayout {
+     private static final String[][] MAC_ABC_ROWS = {
+             ABC_ROWS[0], ABC_ROWS[1], {"⌨", "Z", "X", "C", "V", "B", "N", "M", "Space:2", "Return:2"}, ABC_ROWS[3]};
+     private static final String[][] MAC_MORE_ROWS = {
+-            MORE_ROWS[0], MORE_ROWS[1], {"`", "Esc", "Tab", "", "", ""}, {"", "▲", "", "", "Home", "PgUp"},
++            MORE_ROWS[0], MORE_ROWS[1], {"`", "Esc", "Tab", "", "", ""}, {LANG, "▲", "", "", "Home", "PgUp"},
+             {"◀", "▼", "▶", "⌦", "End", "PgDn"}, MORE_ROWS[5]};
+     // "label|combo"
+     private static final String[] MAC_SHORTCUTS = {"⌘C|cmd+c", "⌘V|cmd+v", "⌘X|cmd+x", "⌘Z|cmd+z", "⇧⌘Z|cmd+shift+z",
+@@ -88,6 +91,8 @@ public class KeyBarView extends LinearLayout {
+     private boolean open, solinear, imeSeen; // solinear: our keys are showing instead of the phone keyboard
+     private int page = ABC;
+     private boolean mac;
++    private String sent = ""; // phone autocorrect: what the host has been sent of the field's text so far
++    private Editable autoEd;   // the field behind the current input connection (autocorrect only)
+ 
+     public KeyBarView(Context ctx, Listener listener) {
+         super(ctx);
+@@ -162,12 +167,27 @@ public class KeyBarView extends LinearLayout {
+     public void close() {
+         if (!open) return;
+         open = false;
++        resetText();
+         latch.releaseAll();
+         hideIme();
+         setVisibility(GONE);
+         listener.close();
+     }
+ 
++    /** Forget the word being typed (Enter, other keys, taps on the picture): the next text starts fresh. */
++    public void resetText() {
++        sent = "";
++        if (autoEd == null || autoEd.length() == 0) return;
++        autoEd.clear();
++        if (open && !solinear) post(this::restartIme); // after the IME's own call returns
++    }
++
++    /** The Phone autocorrect switch changed: the phone keyboard asks for the other input type. */
++    public void restartIme() {
++        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++        if (imm != null) imm.restartInput(sink);
++    }
++
+     /** Opens straight on the Custom combos page (the menu's Custom). */
+     public void openCustom() {
+         open();
+@@ -204,12 +224,14 @@ public class KeyBarView extends LinearLayout {
+     private void toSolinear() {
+         if (solinear) return;
+         solinear = true;
++        resetText();
+         imeSeen = false;
+         hideIme();
+         buildBody();
+     }
+ 
+     private void toPhone() {
++        resetText();
+         latch.releaseAll();
+         solinear = false;
+         page = ABC;
+@@ -248,11 +270,60 @@ public class KeyBarView extends LinearLayout {
+ 
+         @Override
+         public InputConnection onCreateInputConnection(EditorInfo out) {
++            sent = "";
++            autoEd = null;
++            out.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
++                    | EditorInfo.IME_ACTION_NONE;
++            if (prefs.getBoolean("autocorrect", false)) {
++                out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
++                return new BaseInputConnection(this, true) {
++                    @Override
++                    public boolean commitText(CharSequence t, int c) {
++                        boolean r = super.commitText(t, c);
++                        sync(getEditable(), t.toString());
++                        return r;
++                    }
++
++                    @Override
++                    public boolean setComposingText(CharSequence t, int c) {
++                        boolean r = super.setComposingText(t, c);
++                        sync(getEditable(), null);
++                        return r;
++                    }
++
++                    @Override
++                    public boolean deleteSurroundingText(int before, int after) {
++                        boolean r = super.deleteSurroundingText(before, after);
++                        sync(getEditable(), null);
++                        return r;
++                    }
++
++                    @Override
++                    public boolean performEditorAction(int action) {
++                        tap(0x0D);
++                        resetText();
++                        return true;
++                    }
++
++                    @Override
++                    public boolean sendKeyEvent(KeyEvent e) {
++                        if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
++                        if (e.getKeyCode() == KeyEvent.KEYCODE_DEL) {
++                            super.deleteSurroundingText(1, 0);
++                            sync(getEditable(), null);
++                        } else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
++                            tap(0x0D);
++                            resetText();
++                        } else if (e.getUnicodeChar() != 0) {
++                            commitText(String.valueOf((char) e.getUnicodeChar()), 1);
++                        }
++                        return true;
++                    }
++                };
++            }
+             // Visible-password + no-suggestions keeps the IME from composing/predicting words.
+             out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                     | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+-            out.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+-                    | EditorInfo.IME_ACTION_NONE;
+             return new BaseInputConnection(this, false) {
+                 // Nothing is ever stored, so the IME always sees an empty field.
+                 @Override
+@@ -287,6 +358,20 @@ public class KeyBarView extends LinearLayout {
+                 }
+             };
+         }
++
++        /** Autocorrect: send the host the difference between the field now and what it has: backspaces, then new text. */
++        private void sync(Editable ed, String committed) {
++            autoEd = ed;
++            String cur = ed.toString();
++            int p = 0, n = Math.min(sent.length(), cur.length());
++            while (p < n && sent.charAt(p) == cur.charAt(p)) p++;
++            if (p > 0 && Character.isHighSurrogate(cur.charAt(p - 1))) p--; // never split an emoji
++            for (int i = sent.codePointCount(p, sent.length()); i > 0; i--) tap(0x08);
++            if (p < cur.length()) listener.text(cur.substring(p));
++            sent = cur;
++            // emoji pickers commit and move on; a long field is never edited far back
++            if (cur.length() > 400 || (committed != null && committed.codePointCount(0, committed.length()) < committed.length())) resetText();
++        }
+     }
+ 
+     private boolean typeText(String s) {
+@@ -378,6 +463,7 @@ public class KeyBarView extends LinearLayout {
+     private void sendCombo(String combo) {
+         int[] vks = parseCombo(combo);
+         if (vks == null) return;
++        resetText();
+         latch.keyUsed();
+         boolean[] skip = new boolean[vks.length];
+         for (int i = 0; i < vks.length; i++)
+@@ -407,7 +493,9 @@ public class KeyBarView extends LinearLayout {
+             final int m = mac ? MAC_MOD_ORDER[j] : j, i = m;
+             Key k = key(mac ? MAC_MOD_LABELS[i] : MOD_LABELS[i], K_MOD, 1, null, mac ? 13 : 11);
+             k.setContentDescription(mac ? MAC_MOD_NAMES[i] : i == 3 ? "Win" : MOD_LABELS[i]);
++            if (!mac && i == 3) { k.setText(""); k.winLogo = true; }
+             k.hold(() -> {
++                resetText();
+                 latch.press(m, SystemClock.uptimeMillis());
+                 toSolinear();
+                 paintBar();
+@@ -474,11 +562,15 @@ public class KeyBarView extends LinearLayout {
+                 Key k = key(label, K_PLAIN, span, this::toPhone, 12);
+                 k.setContentDescription("Phone keyboard");
+                 r.addView(k);
++            } else if (label.equals(LANG)) {
++                Key k = key(label, K_PLAIN, span, () -> sendCombo(mac ? "ctrl+space" : "win+space"), 11);
++                k.setContentDescription("Switch input language");
++                r.addView(k);
+             } else {
+                 int vk = vkOf(label);
+                 Key k = key(label, K_PLAIN, span, null, 12);
+                 // Held special keys stay held after a key; every key's down/up is real, so several can be down at once.
+-                k.hold(() -> { latch.keyUsed(); listener.key((short) vk, true); },
++                k.hold(() -> { resetText(); latch.keyUsed(); listener.key((short) vk, true); },
+                         () -> listener.key((short) vk, false));
+                 r.addView(k);
+             }
+@@ -574,7 +666,9 @@ public class KeyBarView extends LinearLayout {
+     /** One key. Hold keys run down on touch and up on release (one finger each); the rest click on release. */
+     private static class Key extends TextView {
+         Runnable click, onLong, down, up;
++        boolean winLogo; // draw the Windows logo instead of text
+         private boolean longFired;
++        private final Paint logo = new Paint(Paint.ANTI_ALIAS_FLAG);
+         private final Runnable longRun = () -> { longFired = true; if (onLong != null) onLong.run(); };
+ 
+         Key(Context c, String label, int kind, float sp) {
+@@ -599,6 +693,22 @@ public class KeyBarView extends LinearLayout {
+             setBackground(bg);
+         }
+ 
++        @Override
++        protected void onDraw(Canvas cv) {
++            super.onDraw(cv);
++            if (!winLogo) return;
++            // four panes with a thin gap, centred
++            float s = Math.min(getWidth(), getHeight()) * 0.42f, g = s * 0.1f, h = (s - g) / 2;
++            float x = (getWidth() - s) / 2, y = (getHeight() - s) / 2;
++            Path path = new Path();
++            for (int i = 0; i < 4; i++) {
++                float l = x + (i % 2) * (h + g), t = y + (i / 2) * (h + g);
++                path.addRect(l, t, l + h, t + h, Path.Direction.CW);
++            }
++            logo.setColor(0xFFFFFFFF);
++            cv.drawPath(path, logo);
++        }
++
+         void hold(Runnable down, Runnable up) {
+             this.down = down;
+             this.up = up;
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index e0ecae10..b4b2c103 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -32,7 +32,9 @@ import android.widget.Toast;
+ import com.limelight.Game;
+ import com.limelight.binding.audio.AndroidAudioRenderer;
+ import com.limelight.nvstream.NvConnection;
++import com.limelight.binding.video.MediaCodecDecoderRenderer;
+ import com.limelight.nvstream.input.KeyboardPacket;
++import com.limelight.nvstream.jni.MoonBridge;
+ import com.limelight.preferences.PreferenceConfiguration;
+ import com.solinear.SolinearNet;
+ import com.solinear.ui.Sol;
+@@ -64,6 +66,10 @@ public class StreamControls {
+     private final FrameLayout scrim;
+     private final LinearLayout panel;
+     private int mods;
++    private final HostClipboard clip;
++    private TextView pathLine;
++    private boolean relayed;
++    private String relayName = "";
+     private final boolean mac; // Mac host: Mac shortcuts on the menu (Win = Command, Alt = Option there)
+ 
+     public StreamControls(Game game, FrameLayout root, NvConnection conn, String hostIp, String hostOs) {
+@@ -81,6 +87,7 @@ public class StreamControls {
+         });
+         vp.setTouchMode(!sp.getString("touch_mode", "cursor").equals("cursor"));
+         AndroidAudioRenderer.muted = false;
++        clip = new HostClipboard(game, hostIp);
+ 
+         pad = new GamePadView(game, new GamePadView.Listener() {
+             public void key(short vk, boolean down) { sendKey(vk, down); }
+@@ -89,6 +96,7 @@ public class StreamControls {
+             public void mouseMove(short dx, short dy) { conn.sendMouseMove(dx, dy); }
+             public void freeFinger(int phase, float x, float y, long time) { vp.padFinger(phase, x, y, time); }
+             public void close() { pad.setVisibility(View.GONE); }
++            public void language() { switchLanguage(); }
+         });
+         pad.setVisibility(View.GONE);
+         root.addView(pad, new FrameLayout.LayoutParams(
+@@ -158,7 +166,20 @@ public class StreamControls {
+     }
+ 
+     /** Finger events on the picture, from Game; true if consumed. */
+-    public boolean onTouch(MotionEvent e) { return vp.onTouch(e); }
++    public boolean onTouch(MotionEvent e) {
++        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) keyBar.resetText(); // a click moves the host's caret
++        return vp.onTouch(e);
++    }
++
++    /** The stream is in front: share the clipboard. */
++    public void onResume() { clip.start(); }
++
++    public void onPause() { clip.stop(); }
++
++    /** Win+Space on Windows, Ctrl+Space on a Mac. shortcut: no list of the host's installed languages yet. */
++    private void switchLanguage() {
++        if (mac) combo(0xA2, 0x20); else combo(0x5B, 0x20);
++    }
+ 
+     public void threeFingerTap() { openKeyboard(); }
+ 
+@@ -220,6 +241,7 @@ public class StreamControls {
+ 
+     private void openSheet() {
+         if (keyBar.isOpen()) keyBar.close();
++        refreshPath();
+         scrim.setVisibility(View.VISIBLE);
+         panel.setTranslationY(root.getHeight());
+         panel.animate().translationY(0).setDuration(200).start();
+@@ -252,6 +274,16 @@ public class StreamControls {
+         head.addView(x, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+         panel.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+ 
++        pathLine = Sol.text(game, "Checking the connection…", 13, Sol.TEXT, true);
++        pathLine.setPadding(0, dp(2), 0, dp(4));
++        panel.addView(pathLine);
++        TextView why = Sol.text(game, "Why is it laggy?  ›", 12, 0xFFDDDDDD, false);
++        why.setPadding(dp(10), dp(9), dp(10), dp(9));
++        why.setBackground(Sol.pressable(game, 0, Sol.PRESSED, 0xFF333333));
++        why.setOnClickListener(v -> new AlertDialog.Builder(game).setTitle("Why is it laggy?").setMessage(whyLaggy())
++                .setPositiveButton(android.R.string.ok, null).show());
++        panel.addView(why);
++
+         List<View> acts = new ArrayList<>();
+         acts.add(tile("✕", "Quit", true, () -> game.finish()));
+         acts.add(tile("⇄", "Screen", false, closing(this::pickScreen)));
+@@ -305,6 +337,10 @@ public class StreamControls {
+                 tile("⌨", "Keyboard", false, this::openKeyboard),
+                 tile("✎", "Custom", false, () -> { openKeyboard(); keyBar.openCustom(); }),
+                 tile("✚", "Game pad", false, closing(() -> pad.setVisibility(View.VISIBLE))))));
++        panel.addView(toggle("Phone autocorrect", "suggestions and swipe; sends finished words", sp.getBoolean("autocorrect", false), on -> {
++            sp.edit().putBoolean("autocorrect", on).apply();
++            keyBar.restartIme();
++        }));
+ 
+         panel.addView(section("Picture"));
+         panel.addView(Sol.segmented(game, new String[]{"Smooth", "Auto", "Sharp"},
+@@ -327,6 +363,45 @@ public class StreamControls {
+         panel.addView(stubToggle("Black out the host's screen", "people at the host see nothing"));
+     }
+ 
++    /** Top of the menu: Direct or Relayed (through where) and the round trip, from the helper's /ping. */
++    private void refreshPath() {
++        new Thread(() -> {
++            SolinearNet.Result r = SolinearNet.get().call("GET", "/ping?ip=" + hostIp, null, 7000);
++            long rtt = rtt();
++            int ms = r.json.has("ms") && !r.json.isNull("ms") ? (int) Math.round(r.json.optDouble("ms")) : (int) (rtt >> 32);
++            boolean ok = r.ok() && (r.json.optBoolean("direct") || !r.json.isNull("relay"));
++            relayed = ok && !r.json.optBoolean("direct");
++            relayName = r.json.isNull("relay_name") ? "" : r.json.optString("relay_name", "");
++            String t = !ok ? (ms > 0 ? "Connected" : "Connection unknown")
++                    : relayed ? "Relayed" + (relayName.isEmpty() ? "" : " through " + relayName) : "Direct";
++            String line = t + (ms > 0 ? " · " + ms + " ms" : "");
++            ui.post(() -> pathLine.setText(line));
++        }).start();
++    }
++
++    /** Moonlight's round trip time (high 32 bits) and its variance (low), ms; 0 before the stream is up. */
++    private static long rtt() {
++        try { return MoonBridge.getEstimatedRttInfo(); } catch (Throwable t) { return 0; }
++    }
++
++    /** One likely cause, from the last couple of seconds of Moonlight's own numbers. */
++    private String whyLaggy() {
++        MediaCodecDecoderRenderer r = game.getDecoderRenderer();
++        long rtt = rtt();
++        int ms = (int) (rtt >> 32), jitter = (int) rtt;
++        float loss = r != null ? r.statLossPct : 0, dec = r != null ? r.statDecodeMs : 0, host = r != null ? r.statHostMs : 0;
++        if (relayed) return "Probably the relay: the stream goes through " + (relayName.isEmpty() ? "a relay server" : relayName)
++                + " instead of straight to the PC (" + ms + " ms round trip). Being on the same network, or a direct path, is much crisper.";
++        if (loss > 1.5f || jitter > 20 || ms > 80) return "Probably Wi-Fi or signal: " + String.format("%.1f", loss) + "% of frames lost, "
++                + ms + " ms round trip, " + jitter + " ms jitter. Move closer to the router or use 5 GHz.";
++        if (host > 12) return "Probably the PC's encoder: it takes " + String.format("%.0f", host)
++                + " ms to prepare each frame. Lower the resolution or fps, or close heavy apps on the PC.";
++        if (dec > 10) return "Probably this phone: it needs " + String.format("%.0f", dec)
++                + " ms to decode each frame. Lower the resolution or fps.";
++        return "Nothing stands out right now (" + ms + " ms round trip, " + String.format("%.1f", loss)
++                + "% lost). If it still feels slow it's probably the app on the PC itself.";
++    }
++
+     private void pickFiles() {
+         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                 .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+-- 
+2.51.1.windows.1
+

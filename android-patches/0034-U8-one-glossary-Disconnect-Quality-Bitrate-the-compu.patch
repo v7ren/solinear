@@ -1,0 +1,277 @@
+From 41950a0c45e9d59322a0f715b274f4b79f96d08c Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 08:55:57 +0800
+Subject: [PATCH 34/51] U8: one glossary: Disconnect, Quality, Bitrate, the
+ computer's name instead of host
+
+---
+ .../java/com/solinear/DevicesActivity.java    |  2 +-
+ .../java/com/solinear/SettingsActivity.java   |  2 +-
+ .../com/solinear/stream/StreamControls.java   | 11 +++++-----
+ .../main/res/values-zh-rTW/sol_strings.xml    | 22 +++++++++----------
+ app/src/main/res/values/sol_strings.xml       | 22 +++++++++----------
+ 5 files changed, 28 insertions(+), 31 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 3ba865dd..a1443054 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -802,7 +802,7 @@ public class DevicesActivity extends Activity {
+         SolinearNet.Result k = d.shared ? null : net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
+         if (k != null && k.ok() && k.json.optBoolean("restarted")) {
+             Thread.sleep(1000);
+-            if (!waitForServer(20)) return getString(R.string.sol_server_no_return);
++            if (!waitForServer(20)) return getString(R.string.sol_server_no_return, d.name);
+             info = http.getServerInfo(true);
+         }
+ 
+diff --git a/app/src/main/java/com/solinear/SettingsActivity.java b/app/src/main/java/com/solinear/SettingsActivity.java
+index 4f194e86..d7e8b59b 100644
+--- a/app/src/main/java/com/solinear/SettingsActivity.java
++++ b/app/src/main/java/com/solinear/SettingsActivity.java
+@@ -78,7 +78,7 @@ public class SettingsActivity extends SettingsPage {
+     void build() {
+         SharedPreferences sp = getSharedPreferences("solinear", MODE_PRIVATE);
+         kicker(getString(R.string.sol_kicker_stream));
+-        page.addView(Sliders.bitrate(this, getString(R.string.sol_quality)));
++        page.addView(Sliders.bitrate(this, getString(R.string.sol_bitrate)));
+         page.addView(Sliders.dragSpeed(this));
+         kicker(getString(R.string.sol_kicker_privacy));
+         // sent with the next connect; the PC applies them when the stream starts
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index d6aad78f..6c9e5233 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -57,7 +57,7 @@ public class StreamControls {
+     private final Game game;
+     private final FrameLayout root;
+     private final NvConnection conn;
+-    private final String hostIp;
++    private final String hostIp, pcName;
+     private final SharedPreferences sp;
+     private final SharedPreferences moon;
+     private final Handler ui = new Handler(Looper.getMainLooper());
+@@ -84,6 +84,7 @@ public class StreamControls {
+         this.root = root;
+         this.conn = conn;
+         this.hostIp = hostIp;
++        pcName = game.getIntent().getStringExtra(Game.EXTRA_PC_NAME);
+         mac = "mac".equalsIgnoreCase(hostOs);
+         sp = game.getSharedPreferences("solinear", Context.MODE_PRIVATE);
+         moon = PreferenceManager.getDefaultSharedPreferences(game);
+@@ -242,7 +243,7 @@ public class StreamControls {
+         if (keyBar.isOpen()) { keyBar.close(); return true; }
+         if (pad.getVisibility() == View.VISIBLE) { pad.releaseAll(); pad.setVisibility(View.GONE); return true; }
+         if (ctl.getVisibility() == View.VISIBLE) { ctl.releaseAll(); ctl.setVisibility(View.GONE); return true; }
+-        openSheet(); // nothing open: Back opens the menu (Quit lives there)
++        openSheet(); // nothing open: Back opens the menu (Disconnect lives there)
+         return true;
+     }
+ 
+@@ -262,7 +263,7 @@ public class StreamControls {
+                 long pct = total > 0 ? done * 100 / total : 0;
+                 if (pct < 100 && pct / 25 > shown[0] / 25) { shown[0] = pct; toast(s(R.string.sol_sc_sending_pct, (int) pct)); }
+             });
+-            toast(err == null ? s(R.string.sol_sc_sent) : s(R.string.sol_sc_send_failed, err));
++            toast(err == null ? s(R.string.sol_sc_sent, pcName) : s(R.string.sol_sc_send_failed, err));
+         }).start();
+     }
+ 
+@@ -363,8 +364,8 @@ public class StreamControls {
+         });
+         acts.add(rot);
+         if (!shared) {
+-            acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_sc_confirm_shutdown), "shutdown")));
+-            acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_sc_confirm_restart), "restart")));
++            acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_confirm_shutdown, pcName), "shutdown")));
++            acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_confirm_restart, pcName), "restart")));
+             acts.add(tile("⚙", s(R.string.sol_sc_pc_settings), false, closing(() -> hostAction("control"))));
+             acts.add(tile("▤", s(R.string.sol_sc_task_mgr), false, closing(() -> hostAction("taskmgr"))));
+             acts.add(tile("▦", s(R.string.sol_sc_files), false, closing(() -> hostAction("explorer"))));
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index 5389c4c1..657ce472 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -41,7 +41,7 @@
+     <string name="sol_not_answering">這支手機無法開啟通往 %1$s 串流的連線路徑。請再試一次；若持續發生，請切換 Wi-Fi 與行動數據。</string>
+     <string name="sol_pairing">正在配對…</string>
+     <string name="sol_granting">正在授予權限…</string>
+-    <string name="sol_server_no_return">主機的串流伺服器沒有恢復。</string>
++    <string name="sol_server_no_return">%1$s 的串流伺服器沒有恢復。</string>
+     <string name="sol_no_apps">那台電腦沒有可以串流的應用程式。</string>
+     <string name="sol_other_account">那台電腦屬於另一個帳號。</string>
+     <string name="sol_pair_failed">與 %1$s 的配對沒有完成。請再試一次；若持續發生，請在那台電腦上重新開啟主機功能。</string>
+@@ -69,13 +69,13 @@
+     <string name="sol_age_h">%1$d 小時</string>
+     <string name="sol_age_d">%1$d 天</string>
+     <string name="sol_kicker_stream">01 // 串流</string>
+-    <string name="sol_quality">畫質</string>
++    <string name="sol_bitrate">位元率</string>
+     <string name="sol_drag_speed">拖曳速度</string>
+     <string name="sol_speed_slow">慢</string>
+     <string name="sol_speed_normal">普通</string>
+     <string name="sol_speed_fast">快</string>
+     <string name="sol_speed_very_fast">很快</string>
+-    <string name="sol_kicker_privacy">02 // 主機上的隱私</string>
++    <string name="sol_kicker_privacy">02 // 那台電腦上的隱私</string>
+     <string name="sol_blackout">在我連線的電腦上：讓它們的螢幕變黑</string>
+     <string name="sol_lock_leave">在我連線的電腦上：我離開時自動鎖定</string>
+     <string name="sol_kicker_app">03 // 應用程式</string>
+@@ -93,7 +93,7 @@
+     <string name="sol_hdr">HDR</string>
+     <string name="sol_adv_audio">02 // 音訊與輸入</string>
+     <string name="sol_audio">音訊</string>
+-    <string name="sol_host_audio">在主機上播放音訊</string>
++    <string name="sol_host_audio">在那台電腦上播放音訊</string>
+     <string name="sol_frame_pacing">畫面節奏</string>
+     <string name="sol_adv_other">03 // 其他</string>
+     <string name="sol_moonlight_pcs">Moonlight 電腦</string>
+@@ -108,7 +108,7 @@
+     <string name="sol_pad_keys_note">只會送出按鍵和滑鼠：這台電腦還沒有虛擬遊戲控制器</string>
+     <string name="sol_pad_close">關閉</string>
+     <string name="sol_pad_gyro">陀螺儀（傾斜手機來瞄準）</string>
+-    <string name="sol_pad_lang">切換主機的輸入法</string>
++    <string name="sol_pad_lang">切換那台電腦的輸入法</string>
+     <string name="sol_pad_edit">編輯遊戲面板</string>
+     <string name="sol_pad_add_button">＋ 按鈕</string>
+     <string name="sol_pad_add_stick">＋ 搖桿</string>
+@@ -149,13 +149,13 @@
+     <string name="sol_sc_sending_1">正在傳送 1 個檔案…</string>
+     <string name="sol_sc_sending_n">正在傳送 %1$d 個檔案…</string>
+     <string name="sol_sc_sending_pct">正在傳送… %1$d%%</string>
+-    <string name="sol_sc_sent">已傳到主機的「檔案」資料夾</string>
++    <string name="sol_sc_sent">已傳到 %1$s 的「檔案」資料夾</string>
+     <string name="sol_sc_send_failed">傳送失敗：%1$s</string>
+     <string name="sol_sc_close_menu">關閉選單</string>
+     <string name="sol_sc_close">✕ 關閉</string>
+     <string name="sol_sc_checking">正在檢查連線…</string>
+     <string name="sol_sc_why">為什麼會卡？</string>
+-    <string name="sol_sc_quit">離開</string>
++    <string name="sol_sc_quit">中斷連線</string>
+     <string name="sol_sc_screen">螢幕</string>
+     <string name="sol_sc_screenshot">截圖</string>
+     <string name="sol_sc_sound_on">聲音開</string>
+@@ -166,8 +166,6 @@
+     <string name="sol_sc_rot_auto">自動</string>
+     <string name="sol_sc_rot_upright">直向</string>
+     <string name="sol_sc_rot_sideways">橫向</string>
+-    <string name="sol_sc_confirm_shutdown">要關閉主機嗎？</string>
+-    <string name="sol_sc_confirm_restart">要重新啟動主機嗎？</string>
+     <string name="sol_sc_task_mgr">工作管理員</string>
+     <string name="sol_sc_files">檔案</string>
+     <string name="sol_sc_send_files">傳送檔案</string>
+@@ -191,7 +189,7 @@
+     <string name="sol_sc_controller">控制器</string>
+     <string name="sol_sc_autocorrect">手機自動校正</string>
+     <string name="sol_sc_autocorrect_hint">建議字詞與滑動輸入；送出完成的字詞</string>
+-    <string name="sol_sc_picture">畫面</string>
++    <string name="sol_sc_picture">畫質</string>
+     <string name="sol_sc_smooth">流暢</string>
+     <string name="sol_sc_auto">自動</string>
+     <string name="sol_sc_sharp">清晰</string>
+@@ -214,8 +212,8 @@
+     <string name="sol_sc_screen_n">螢幕 %1$d</string>
+     <string name="sol_sc_first_12">只能切換到前 12 個螢幕</string>
+     <string name="sol_sc_switching">正在切換螢幕…</string>
+-    <string name="sol_sc_refused">主機拒絕了</string>
+-    <string name="sol_sc_no_server">主機的串流伺服器沒有恢復</string>
++    <string name="sol_sc_refused">那台電腦拒絕了</string>
++    <string name="sol_sc_no_server">那台電腦的串流伺服器沒有恢復</string>
+     <string name="sol_sc_switch_failed">切換螢幕失敗：%1$s</string>
+     <string name="sol_kb_shortcut">快速鍵</string>
+     <string name="sol_kb_close">關閉</string>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index b4b70022..bfab2790 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -42,7 +42,7 @@
+     <string name="sol_not_answering">This phone couldn\'t open a path to %1$s\'s stream. Try again; if it repeats, switch between Wi-Fi and mobile data.</string>
+     <string name="sol_pairing">Pairing...</string>
+     <string name="sol_granting">Granting permissions...</string>
+-    <string name="sol_server_no_return">The host\'s streaming server did not come back.</string>
++    <string name="sol_server_no_return">%1$s\'s streaming server did not come back.</string>
+     <string name="sol_no_apps">That PC has no apps to stream.</string>
+     <string name="sol_other_account">That PC belongs to a different account.</string>
+     <string name="sol_pair_failed">Pairing with %1$s didn\'t finish. Try again; if it repeats, restart hosting on that PC.</string>
+@@ -73,13 +73,13 @@
+     <string name="sol_age_d">%1$d d</string>
+     <!-- Settings -->
+     <string name="sol_kicker_stream">01 // Stream</string>
+-    <string name="sol_quality">Quality</string>
++    <string name="sol_bitrate">Bitrate</string>
+     <string name="sol_drag_speed">Drag speed</string>
+     <string name="sol_speed_slow">Slow</string>
+     <string name="sol_speed_normal">Normal</string>
+     <string name="sol_speed_fast">Fast</string>
+     <string name="sol_speed_very_fast">Very fast</string>
+-    <string name="sol_kicker_privacy">02 // Privacy on the host</string>
++    <string name="sol_kicker_privacy">02 // Privacy on that PC</string>
+     <string name="sol_blackout">On PCs I connect to: black out their screens</string>
+     <string name="sol_lock_leave">On PCs I connect to: lock them when I leave</string>
+     <string name="sol_kicker_app">03 // App</string>
+@@ -98,7 +98,7 @@
+     <string name="sol_hdr">HDR</string>
+     <string name="sol_adv_audio">02 // Audio &amp; input</string>
+     <string name="sol_audio">Audio</string>
+-    <string name="sol_host_audio">Play audio on host</string>
++    <string name="sol_host_audio">Play audio on that PC</string>
+     <string name="sol_frame_pacing">Frame pacing</string>
+     <string name="sol_adv_other">03 // Other</string>
+     <string name="sol_moonlight_pcs">Moonlight PCs</string>
+@@ -113,7 +113,7 @@
+     <string name="sol_pad_keys_note">Keys and mouse only: the PC has no virtual game controller yet</string>
+     <string name="sol_pad_close">Close</string>
+     <string name="sol_pad_gyro">Gyro (aim by tilting the phone)</string>
+-    <string name="sol_pad_lang">Switch the host\'s input language</string>
++    <string name="sol_pad_lang">Switch that PC\'s input language</string>
+     <string name="sol_pad_edit">Edit the game pad</string>
+     <string name="sol_pad_add_button">+ Button</string>
+     <string name="sol_pad_add_stick">+ Stick</string>
+@@ -154,13 +154,13 @@
+     <string name="sol_sc_sending_1">Sending 1 file…</string>
+     <string name="sol_sc_sending_n">Sending %1$d files…</string>
+     <string name="sol_sc_sending_pct">Sending… %1$d%%</string>
+-    <string name="sol_sc_sent">Sent to the host\'s Files folder</string>
++    <string name="sol_sc_sent">Sent to %1$s\'s Files folder</string>
+     <string name="sol_sc_send_failed">Send failed: %1$s</string>
+     <string name="sol_sc_close_menu">Close the menu</string>
+     <string name="sol_sc_close">✕ CLOSE</string>
+     <string name="sol_sc_checking">Checking the connection…</string>
+     <string name="sol_sc_why">Why is it laggy?</string>
+-    <string name="sol_sc_quit">Quit</string>
++    <string name="sol_sc_quit">Disconnect</string>
+     <string name="sol_sc_screen">Screen</string>
+     <string name="sol_sc_screenshot">Screenshot</string>
+     <string name="sol_sc_sound_on">Sound on</string>
+@@ -171,8 +171,6 @@
+     <string name="sol_sc_rot_auto">auto</string>
+     <string name="sol_sc_rot_upright">upright</string>
+     <string name="sol_sc_rot_sideways">sideways</string>
+-    <string name="sol_sc_confirm_shutdown">Shut down the host?</string>
+-    <string name="sol_sc_confirm_restart">Restart the host?</string>
+     <string name="sol_sc_task_mgr">Task Mgr</string>
+     <string name="sol_sc_files">Files</string>
+     <string name="sol_sc_send_files">Send files</string>
+@@ -196,7 +194,7 @@
+     <string name="sol_sc_controller">Controller</string>
+     <string name="sol_sc_autocorrect">Phone autocorrect</string>
+     <string name="sol_sc_autocorrect_hint">suggestions and swipe; sends finished words</string>
+-    <string name="sol_sc_picture">Picture</string>
++    <string name="sol_sc_picture">Quality</string>
+     <string name="sol_sc_smooth">Smooth</string>
+     <string name="sol_sc_auto">Auto</string>
+     <string name="sol_sc_sharp">Sharp</string>
+@@ -219,8 +217,8 @@
+     <string name="sol_sc_screen_n">Screen %1$d</string>
+     <string name="sol_sc_first_12">Only the first 12 screens can be switched to</string>
+     <string name="sol_sc_switching">Switching screen…</string>
+-    <string name="sol_sc_refused">the host refused</string>
+-    <string name="sol_sc_no_server">the host\'s streaming server did not come back</string>
++    <string name="sol_sc_refused">that PC refused</string>
++    <string name="sol_sc_no_server">that PC\'s streaming server did not come back</string>
+     <string name="sol_sc_switch_failed">Screen switch failed: %1$s</string>
+     <string name="sol_kb_shortcut">Shortcut</string>
+     <string name="sol_kb_close">Close</string>
+-- 
+2.51.1.windows.1
+

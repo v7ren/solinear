@@ -1,0 +1,347 @@
+From 77af11d552b21fbfb433c58cb043ddef2114ac5f Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:00:30 +0800
+Subject: [PATCH 39/51] Share sheet target "Send to my PC": files to its Files
+ folder, text and links to its clipboard, no stream
+
+---
+ app/src/main/AndroidManifest.xml              |   9 +
+ .../main/java/com/solinear/ShareActivity.java | 237 ++++++++++++++++++
+ .../java/com/solinear/stream/HostFiles.java   |   2 +-
+ .../res/values-zh-rTW/sol_share_strings.xml   |  19 ++
+ app/src/main/res/values/sol_share_strings.xml |  20 ++
+ 5 files changed, 286 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/main/java/com/solinear/ShareActivity.java
+ create mode 100644 app/src/main/res/values-zh-rTW/sol_share_strings.xml
+ create mode 100644 app/src/main/res/values/sol_share_strings.xml
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index eca4fb76..65b8b5d6 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -106,6 +106,15 @@
+             </intent-filter>
+         </activity>
+ 
++        <activity android:name="com.solinear.ShareActivity" android:exported="true" android:label="@string/sol_share_label"
++            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode">
++            <intent-filter>
++                <action android:name="android.intent.action.SEND" />
++                <action android:name="android.intent.action.SEND_MULTIPLE" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:mimeType="*/*" />
++            </intent-filter>
++        </activity>
+         <activity android:name="com.solinear.SettingsActivity" android:exported="false" />
+         <activity android:name="com.solinear.AdvancedActivity" android:exported="false" />
+         <activity android:name="com.solinear.ApproveActivity" android:exported="false" android:showWhenLocked="true" android:launchMode="singleTop" />
+diff --git a/app/src/main/java/com/solinear/ShareActivity.java b/app/src/main/java/com/solinear/ShareActivity.java
+new file mode 100644
+index 00000000..0d91846e
+--- /dev/null
++++ b/app/src/main/java/com/solinear/ShareActivity.java
+@@ -0,0 +1,237 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Bundle;
++import android.view.Gravity;
++import android.view.View;
++import android.view.WindowManager;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import com.limelight.R;
++import com.solinear.stream.HostFiles;
++import com.solinear.ui.Sol;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++
++/**
++ * "Send to my PC" in the share sheet: pick one of your online computers, no stream. Files go to its Files folder,
++ * text to its clipboard, a link to its clipboard and (if that computer allows it) its browser.
++ */
++public class ShareActivity extends Activity {
++    private static final int CLIP_MAX = 256 << 10; // clipboard.rs MAX
++
++    private final SolinearNet net = SolinearNet.get();
++    private final List<Uri> files = new ArrayList<>();
++    private String text = "";
++    private TextView status;
++    private LinearLayout list;
++    private String shown = ""; // the listed computers, so an unchanged poll keeps the rows (and their focus)
++    private volatile boolean visible, sending, polling;
++
++    @Override
++    protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
++
++    @Override
++    protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        read(getIntent());
++        if (files.isEmpty() && text.isEmpty()) {
++            toast(getString(R.string.sol_share_nothing));
++            finish();
++            return;
++        }
++        getWindow().setStatusBarColor(Sol.BG);
++        getWindow().setNavigationBarColor(Sol.BG);
++        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Sol.BG));
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        int p = Sol.dp(this, 20);
++        root.setPadding(p, p, p, p);
++        root.addView(Sol.kicker(this, getString(R.string.sol_share_label)));
++        TextView what = Sol.text(this, !files.isEmpty() ? getResources().getQuantityString(R.plurals.sol_share_files, files.size(), files.size()) : text, 14, Sol.TEXT, true);
++        what.setMaxLines(3);
++        what.setEllipsize(android.text.TextUtils.TruncateAt.END);
++        what.setPadding(0, Sol.dp(this, 8), 0, Sol.dp(this, 12));
++        root.addView(what);
++        status = Sol.text(this, getString(R.string.sol_share_looking), 12, Sol.MUTED, false);
++        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        status.setPadding(0, 0, 0, Sol.dp(this, 12));
++        root.addView(status);
++        list = new LinearLayout(this);
++        list.setOrientation(LinearLayout.VERTICAL);
++        ScrollView scroll = new ScrollView(this);
++        scroll.addView(list);
++        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
++        FrameLayout frame = new FrameLayout(this);
++        frame.setBackgroundColor(Sol.BG);
++        frame.setFitsSystemWindows(true);
++        frame.addView(root);
++        setContentView(frame);
++    }
++
++    /** Only content: URIs: a file: path from another app could point into our own private files. */
++    private void read(Intent in) {
++        List<Uri> uris = new ArrayList<>();
++        if (Intent.ACTION_SEND_MULTIPLE.equals(in.getAction())) {
++            ArrayList<Uri> many = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
++            if (many != null) uris.addAll(many);
++        } else {
++            uris.add(in.getParcelableExtra(Intent.EXTRA_STREAM));
++        }
++        for (Uri u : uris) if (u != null && "content".equals(u.getScheme())) files.add(u);
++        CharSequence t = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
++        if (files.isEmpty() && t != null) text = t.toString().trim();
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        visible = true;
++        if (!polling && list != null) {
++            polling = true;
++            new Thread(this::poll).start();
++        }
++    }
++
++    @Override
++    protected void onPause() {
++        super.onPause();
++        visible = false;
++    }
++
++    @Override
++    public void onBackPressed() {
++        // leaving would drop the permission to read the shared files
++        if (sending) toast(getString(R.string.sol_share_wait));
++        else super.onBackPressed();
++    }
++
++    private void poll() {
++        try {
++            net.start(getApplicationContext());
++            while (visible) {
++                if (!sending) refresh();
++                Thread.sleep(2000);
++            }
++        } catch (Exception e) {
++            runOnUiThread(() -> status.setText(R.string.sol_net_fail));
++        } finally {
++            polling = false;
++        }
++    }
++
++    /** Your own computers that answer now; ones shared with you by another account are left out. */
++    private void refresh() throws Exception {
++        SolinearNet.Result r = net.call("GET", "/status", null, 5000);
++        String state = r.json.optString("state", "");
++        JSONArray peers = r.json.optJSONArray("peers");
++        List<Future<String[]>> asked = new ArrayList<>();
++        ExecutorService pool = Executors.newFixedThreadPool(4);
++        for (int i = 0; state.equals("Running") && peers != null && i < peers.length(); i++) {
++            JSONObject pr = peers.getJSONObject(i);
++            if (!pr.optBoolean("online") || pr.optBoolean("shared") || pr.optString("name").startsWith("solinear-waker")) continue;
++            String ip = pr.getString("ip");
++            asked.add(pool.submit(() -> {
++                SolinearNet.Result info = net.call("GET", "/peer/" + ip + "/agent/info", null, 3000);
++                return info.ok() ? new String[]{ip, info.json.optString("name", pr.optString("name", ip))} : null;
++            }));
++        }
++        pool.shutdown();
++        List<String[]> found = new ArrayList<>();
++        for (Future<String[]> f : asked) if (f.get() != null) found.add(f.get());
++        runOnUiThread(() -> {
++            if (sending) return;
++            if (state.equals("NeedsLogin")) status.setText(R.string.sol_share_sign_in);
++            else if (!state.equals("Running")) status.setText(R.string.sol_starting);
++            else if (shown.isEmpty()) status.setText(found.isEmpty() ? R.string.sol_share_none : R.string.sol_share_pick);
++            show(found);
++        });
++    }
++
++    private void show(List<String[]> found) {
++        StringBuilder key = new StringBuilder();
++        for (String[] pc : found) key.append(pc[0]).append(pc[1]).append(';');
++        if (key.toString().equals(shown)) return;
++        shown = key.toString();
++        status.setText(found.isEmpty() ? R.string.sol_share_none : R.string.sol_share_pick);
++        list.removeAllViews();
++        for (String[] pc : found) {
++            TextView row = Sol.text(this, pc[1], 14, Sol.TEXT, true);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            row.setMinHeight(Sol.dp(this, 56));
++            row.setPadding(Sol.dp(this, 14), Sol.dp(this, 12), Sol.dp(this, 14), Sol.dp(this, 12));
++            row.setBackground(Sol.pressable(this, Sol.SURFACE, Sol.PRESSED, Sol.BORDER));
++            row.setFocusable(true);
++            row.setOnClickListener(v -> send(pc[0], pc[1]));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++            lp.bottomMargin = Sol.dp(this, 8);
++            list.addView(row, lp);
++        }
++    }
++
++    // shortcut: no foreground service, so Android may stop a very long transfer once you leave this screen
++    private void send(String ip, String name) {
++        if (sending) return;
++        sending = true;
++        list.setVisibility(View.GONE);
++        status.setText(getString(R.string.sol_share_sending, name));
++        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++        new Thread(() -> {
++            String error = null, done;
++            if (!files.isEmpty()) {
++                error = HostFiles.send(this, files, ip, (sent, total) -> {
++                    if (total > 0) runOnUiThread(() -> status.setText(getString(R.string.sol_share_sending, name) + " " + Math.min(100, 100 * sent / total) + "%"));
++                });
++                done = getString(R.string.sol_share_sent, name);
++            } else {
++                done = getString(R.string.sol_share_copied, name);
++                if (text.getBytes(StandardCharsets.UTF_8).length > CLIP_MAX) {
++                    error = getString(R.string.sol_share_too_long);
++                } else {
++                    SolinearNet.Result r = post(ip, "clip/set", "text", text);
++                    if (!r.ok() || !r.json.optBoolean("ok")) {
++                        error = r.code == 0 || r.code == 502 ? getString(R.string.sol_share_no_answer, name)
++                                : r.json.optString("error", getString(R.string.sol_hf_failed, r.code));
++                    } else if (text.matches("https?://[^\\s\"]+") && post(ip, "open", "url", text).json.optBoolean("opened")) {
++                        done = getString(R.string.sol_share_opened, name); // an older host answers 404: copied only
++                    }
++                }
++            }
++            String err = error, ok = done;
++            runOnUiThread(() -> {
++                sending = false;
++                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++                if (err == null) {
++                    toast(ok);
++                    finish();
++                } else { // stays here: tap a computer to try again
++                    status.setText(err);
++                    list.setVisibility(View.VISIBLE);
++                }
++            });
++        }).start();
++    }
++
++    private SolinearNet.Result post(String ip, String op, String key, String value) {
++        JSONObject body = new JSONObject();
++        try { body.put(key, value); } catch (org.json.JSONException ignored) { } // only thrown for a null key
++        return net.call("POST", "/peer/" + ip + "/agent/" + op, body, 15000);
++    }
++
++    private void toast(String s) { Toast.makeText(getApplicationContext(), s, Toast.LENGTH_LONG).show(); }
++}
+diff --git a/app/src/main/java/com/solinear/stream/HostFiles.java b/app/src/main/java/com/solinear/stream/HostFiles.java
+index e52dac90..cdf92a5e 100644
+--- a/app/src/main/java/com/solinear/stream/HostFiles.java
++++ b/app/src/main/java/com/solinear/stream/HostFiles.java
+@@ -61,7 +61,7 @@ public final class HostFiles {
+ 
+     private static String name(ContentResolver cr, Uri u) {
+         try (Cursor c = cr.query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+-            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0).replaceAll("[\\\\/:]", "_");
++            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0).replaceAll("[\\\\/:<>\"|?*]", "_");
+         } catch (Exception ignored) {}
+         return "file";
+     }
+diff --git a/app/src/main/res/values-zh-rTW/sol_share_strings.xml b/app/src/main/res/values-zh-rTW/sol_share_strings.xml
+new file mode 100644
+index 00000000..e17d4472
+--- /dev/null
++++ b/app/src/main/res/values-zh-rTW/sol_share_strings.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_share_label">傳到我的電腦</string>
++    <plurals name="sol_share_files">
++        <item quantity="other">%1$d 個檔案</item>
++    </plurals>
++    <string name="sol_share_nothing">這裡沒有 Solinear 能傳送的內容。</string>
++    <string name="sol_share_looking">正在尋找你的電腦…</string>
++    <string name="sol_share_pick">點一台電腦即可傳送。</string>
++    <string name="sol_share_none">目前連不到你的任何電腦。請開啟其中一台，並開啟 Solinear 的主機功能。</string>
++    <string name="sol_share_sign_in">請先開啟 Solinear 並登入。</string>
++    <string name="sol_share_sending">正在傳到 %1$s…</string>
++    <string name="sol_share_wait">仍在傳送中，完成前請留在這個畫面。</string>
++    <string name="sol_share_sent">已傳到 %1$s 的接收資料夾。</string>
++    <string name="sol_share_copied">已複製到 %1$s 的剪貼簿。</string>
++    <string name="sol_share_opened">已在 %1$s 開啟（也複製到剪貼簿）。</string>
++    <string name="sol_share_too_long">這段文字太長，無法放進剪貼簿（超過 256 KB）。</string>
++    <string name="sol_share_no_answer">%1$s 沒有回應，請再試一次。</string>
++</resources>
+diff --git a/app/src/main/res/values/sol_share_strings.xml b/app/src/main/res/values/sol_share_strings.xml
+new file mode 100644
+index 00000000..53604800
+--- /dev/null
++++ b/app/src/main/res/values/sol_share_strings.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sol_share_label">Send to my PC</string>
++    <plurals name="sol_share_files">
++        <item quantity="one">%1$d file</item>
++        <item quantity="other">%1$d files</item>
++    </plurals>
++    <string name="sol_share_nothing">There\'s nothing here Solinear can send.</string>
++    <string name="sol_share_looking">Looking for your computers…</string>
++    <string name="sol_share_pick">Tap a computer to send it.</string>
++    <string name="sol_share_none">None of your computers is reachable. Turn one on, with Solinear hosting.</string>
++    <string name="sol_share_sign_in">Open Solinear and sign in first.</string>
++    <string name="sol_share_sending">Sending to %1$s…</string>
++    <string name="sol_share_wait">Still sending. Stay here until it finishes.</string>
++    <string name="sol_share_sent">Sent to %1$s\'s Files folder.</string>
++    <string name="sol_share_copied">Copied to %1$s\'s clipboard.</string>
++    <string name="sol_share_opened">Opened on %1$s (also on its clipboard).</string>
++    <string name="sol_share_too_long">That text is too long for the clipboard (over 256 KB).</string>
++    <string name="sol_share_no_answer">%1$s didn\'t answer. Try again.</string>
++</resources>
+-- 
+2.51.1.windows.1
+

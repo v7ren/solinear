@@ -1,0 +1,61 @@
+From 0015717afba99adcd2983b4fbc01d89027406991 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 05:34:59 +0800
+Subject: [PATCH 29/51] Phone autocorrect: corrections (abc -> cba) send their
+ backspaces before the new text, in order on one worker
+
+---
+ .../java/com/solinear/stream/KeyBarView.java     | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/KeyBarView.java b/app/src/main/java/com/solinear/stream/KeyBarView.java
+index 869e5ded..d33d8695 100644
+--- a/app/src/main/java/com/solinear/stream/KeyBarView.java
++++ b/app/src/main/java/com/solinear/stream/KeyBarView.java
+@@ -93,6 +93,7 @@ public class KeyBarView extends LinearLayout {
+     private int page = ABC;
+     private boolean mac;
+     private String sent = ""; // phone autocorrect: what the host has been sent of the field's text so far
++    private final java.util.concurrent.ExecutorService typer = java.util.concurrent.Executors.newSingleThreadExecutor(); // keeps corrections in order
+     private Editable autoEd;   // the field behind the current input connection (autocorrect only)
+ 
+     public KeyBarView(Context ctx, Listener listener) {
+@@ -302,7 +303,7 @@ public class KeyBarView extends LinearLayout {
+ 
+                     @Override
+                     public boolean performEditorAction(int action) {
+-                        tap(0x0D);
++                        typer.execute(() -> tap(0x0D)); // after any text still on its way
+                         resetText();
+                         return true;
+                     }
+@@ -314,7 +315,7 @@ public class KeyBarView extends LinearLayout {
+                             super.deleteSurroundingText(1, 0);
+                             sync(getEditable(), null);
+                         } else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+-                            tap(0x0D);
++                            typer.execute(() -> tap(0x0D));
+                             resetText();
+                         } else if (e.getUnicodeChar() != 0) {
+                             commitText(String.valueOf((char) e.getUnicodeChar()), 1);
+@@ -368,8 +369,15 @@ public class KeyBarView extends LinearLayout {
+             int p = 0, n = Math.min(sent.length(), cur.length());
+             while (p < n && sent.charAt(p) == cur.charAt(p)) p++;
+             if (p > 0 && Character.isHighSurrogate(cur.charAt(p - 1))) p--; // never split an emoji
+-            for (int i = sent.codePointCount(p, sent.length()); i > 0; i--) tap(0x08);
+-            if (p < cur.length()) listener.text(cur.substring(p));
++            int back = sent.codePointCount(p, sent.length());
++            String add = p < cur.length() ? cur.substring(p) : "";
++            // a correction (abc -> cba) is backspaces then text; they travel as different packet types, and the host
++            // can type the text before the backspaces land, so one worker sends both in order with a short gap
++            typer.execute(() -> {
++                for (int i = back; i > 0; i--) tap(0x08);
++                if (back > 0 && !add.isEmpty()) try { Thread.sleep(40); } catch (InterruptedException ignored) { }
++                if (!add.isEmpty()) listener.text(add);
++            });
+             sent = cur;
+             // emoji pickers commit and move on; a long field is never edited far back
+             if (cur.length() > 400 || (committed != null && committed.codePointCount(0, committed.length()) < committed.length())) resetText();
+-- 
+2.51.1.windows.1
+

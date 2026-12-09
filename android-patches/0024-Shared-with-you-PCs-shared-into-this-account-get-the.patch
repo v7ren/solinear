@@ -1,0 +1,256 @@
+From e65ca0fb2d8fb0e1a50c92d68630af35f4ecb105 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 04:18:51 +0800
+Subject: [PATCH 24/51] Shared with you: PCs shared into this account get their
+ own section (owner shown), the owner is asked before connecting, no
+ power/controller menu, no keys or screen changes
+
+---
+ app/src/main/java/com/limelight/Game.java     |  3 +-
+ .../java/com/solinear/DevicesActivity.java    | 45 ++++++++++++++++---
+ .../com/solinear/stream/StreamControls.java   | 20 +++++----
+ .../main/res/values-zh-rTW/sol_strings.xml    |  5 +++
+ app/src/main/res/values/sol_strings.xml       |  5 +++
+ 5 files changed, 63 insertions(+), 15 deletions(-)
+
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 0fc14a94..09bc4a13 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -510,7 +510,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (getIntent().getStringExtra("SolinearIp") != null) {
+             solinearControls = new com.solinear.stream.StreamControls(this,
+                     (FrameLayout)streamView.getParent(), conn,
+-                    getIntent().getStringExtra("SolinearIp"), getIntent().getStringExtra("SolinearOs"));
++                    getIntent().getStringExtra("SolinearIp"), getIntent().getStringExtra("SolinearOs"),
++                    getIntent().getBooleanExtra("SolinearShared", false));
+         }
+ 
+         if (prefConfig.onscreenController) {
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index fc15f928..0310ea8f 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -61,6 +61,8 @@ public class DevicesActivity extends Activity {
+ 
+     private static class Device {
+         String ip, name, os;
++        boolean shared, header; // a PC another account shared with this one (owner = their login); header = the "Shared with you" row
++        String owner = "";
+         boolean asleep, wakeable; // offline but known; a waker is online to wake it
+         boolean sleepOk, direct; // host can sleep (/info "sleep":1); path from /status
+         String relay = "";       // relay name from /status, only while relayed
+@@ -172,6 +174,11 @@ public class DevicesActivity extends Activity {
+             @Override public View getView(int i, View v, ViewGroup parent) {
+                 Context c = DevicesActivity.this;
+                 Device d = getItem(i);
++                if (d.header) {
++                    TextView t = Sol.text(c, d.name.toUpperCase(), 11, Sol.MUTED, false);
++                    t.setPadding(Sol.dp(c, 4), Sol.dp(c, 12), 0, 0);
++                    return t;
++                }
+                 LinearLayout row = new LinearLayout(c);
+                 row.setGravity(Gravity.CENTER_VERTICAL);
+                 row.setPadding(Sol.dp(c, 14), Sol.dp(c, 16), Sol.dp(c, 14), Sol.dp(c, 16));
+@@ -197,7 +204,7 @@ public class DevicesActivity extends Activity {
+                 String osTag = os.startsWith("win") ? "Windows" : os.startsWith("mac") || os.startsWith("darwin") ? "Mac" : os;
+                 if (!osTag.isEmpty()) row.addView(Sol.tag(c, osTag, false));
+                 if (d.asleep && sub == null) row.addView(Sol.tag(c, getString(R.string.sol_asleep), false));
+-                if (!d.asleep) {
++                if (!d.asleep && !d.shared) { // a shared PC has no power or controller menu
+                     TextView more = Sol.text(c, "⋮", 20, Sol.MUTED, false);
+                     more.setContentDescription(getString(R.string.sol_more));
+                     more.setPadding(Sol.dp(c, 10), Sol.dp(c, 6), Sol.dp(c, 6), Sol.dp(c, 6));
+@@ -214,13 +221,14 @@ public class DevicesActivity extends Activity {
+         list.setAdapter(adapter);
+         list.setOnItemClickListener((a, v, i, id) -> {
+             Device d = adapter.getItem(i);
++            if (d.header) return;
+             if (!d.asleep) connect(d);
+             else if (d.wakeable) wake(d);
+             else toast(getString(R.string.sol_asleep_toast, d.name));
+         });
+         list.setOnItemLongClickListener((a, v, i, id) -> {
+             Device d = adapter.getItem(i);
+-            if (d.asleep) return false;
++            if (d.asleep || d.shared || d.header) return false;
+             menu(d);
+             return true;
+         });
+@@ -398,6 +406,8 @@ public class DevicesActivity extends Activity {
+                     if (!ir.ok()) return null; // not a Solinear host
+                     Device d = new Device();
+                     d.ip = ip;
++                    d.shared = pr.optBoolean("shared");
++                    d.owner = pr.optString("owner", "");
+                     d.name = ir.json.optString("name", pr.optString("name", ip));
+                     d.os = ir.json.optString("os", pr.optString("os", ""));
+                     d.sleepOk = ir.json.optInt("sleep", 0) == 1 || ir.json.optBoolean("sleep");
+@@ -427,7 +437,7 @@ public class DevicesActivity extends Activity {
+             // known PCs that don't answer are asleep: Tailscale still calls a PC online for minutes after it sleeps
+             for (int i = 0; peers != null && i < peers.length(); i++) {
+                 JSONObject pr = peers.optJSONObject(i);
+-                if (pr == null || pr.optString("name").startsWith(WAKER)) continue;
++                if (pr == null || pr.optString("name").startsWith(WAKER) || pr.optBoolean("shared")) continue;
+                 String pip = pr.optString("ip");
+                 boolean listed = false;
+                 for (Device f : found) listed |= f.ip.equals(pip);
+@@ -445,13 +455,24 @@ public class DevicesActivity extends Activity {
+             if (wakerIp != null) pollWaker(wakerIp);
+             trackPending(found);
+         }
++        List<Device> shown = new ArrayList<>(); // own PCs first, then "Shared with you"
++        for (Device f : found) if (!f.shared) shown.add(f);
++        boolean anyShared = false;
++        for (Device f : found) anyShared |= f.shared;
++        if (anyShared) {
++            Device hd = new Device();
++            hd.header = true;
++            hd.name = getString(R.string.sol_shared_with_you);
++            shown.add(hd);
++            for (Device f : found) if (f.shared) shown.add(f);
++        }
+         ui.post(() -> {
+             signIn.setVisibility(state.equals("NeedsLogin") ? View.VISIBLE : View.GONE);
+             signOut.setVisibility(state.equals("Running") ? View.VISIBLE : View.GONE);
+             header.setText(state.equals("Running") ? getString(R.string.sol_signed_in_as, login)
+                     : state.equals("NeedsLogin") ? getString(R.string.sol_sign_in_to_see) : getString(R.string.sol_starting));
+             adapter.clear();
+-            adapter.addAll(found);
++            adapter.addAll(shown);
+             empty.setVisibility(state.equals("Running") && found.isEmpty() ? View.VISIBLE : View.GONE);
+         });
+     }
+@@ -488,6 +509,10 @@ public class DevicesActivity extends Activity {
+     }
+ 
+     private String subtitle(Device d) {
++        if (d.shared) {
++            String by = getString(R.string.sol_shared_by, d.owner), path = connLine(d);
++            return path == null ? by : by + " · " + path;
++        }
+         Pending p = pending.get(d.ip);
+         if (p != null) return getString(p.text);
+         return d.asleep ? wakerLine(d) : connLine(d);
+@@ -688,6 +713,12 @@ public class DevicesActivity extends Activity {
+         SharedPreferences prefs = getSharedPreferences("solinear", MODE_PRIVATE);
+         String certKey = "cert_" + d.ip; // shortcut: keyed by tailnet ip; a re-imaged host just re-pairs
+ 
++        if (d.shared) {
++            // the owner is asked before anything reaches their streaming ports (up to a minute)
++            status(getString(R.string.sol_ask_owner));
++            SolinearNet.Result a = net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL), 75000);
++            if (!a.ok()) return a.code == 403 ? getString(R.string.sol_owner_denied) : a.code == 404 ? getString(R.string.sol_guest_old) : getString(R.string.sol_connect_fail, d.name);
++        }
+         if (!net.call("POST", "/connect", new JSONObject().put("ip", d.ip), 15000).ok())
+             return getString(R.string.sol_connect_fail, d.name);
+         if (!waitForServer(20)) return getString(R.string.sol_not_answering, d.name);
+@@ -710,8 +741,9 @@ public class DevicesActivity extends Activity {
+         net.call("POST", "/peer/" + d.ip + "/agent/session", new JSONObject().put("client", android.os.Build.MODEL)
+                 .put("blackout", prefs.getBoolean("privacy_blackout", false)).put("lock", prefs.getBoolean("privacy_lock", false)), 10000);
+         status(getString(R.string.sol_granting));
+-        SolinearNet.Result k = net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
+-        if (k.ok() && k.json.optBoolean("restarted")) {
++        // a guest may not change the host's key map; the session call above applied their permissions
++        SolinearNet.Result k = d.shared ? null : net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
++        if (k != null && k.ok() && k.json.optBoolean("restarted")) {
+             Thread.sleep(1000);
+             if (!waitForServer(20)) return getString(R.string.sol_server_no_return);
+             info = http.getServerInfo(true);
+@@ -736,6 +768,7 @@ public class DevicesActivity extends Activity {
+         i.putExtra(Game.EXTRA_PC_NAME, d.name);
+         i.putExtra(Game.EXTRA_SERVER_CERT, cert.getEncoded());
+         i.putExtra("SolinearIp", d.ip);
++        i.putExtra("SolinearShared", d.shared);
+         i.putExtra("SolinearOs", d.os);
+         startActivity(i);
+         return null;
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index ae15c3b6..d310c77b 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -75,9 +75,11 @@ public class StreamControls {
+     private TextView pathLine;
+     private boolean relayed;
+     private String relayName = "";
++    private final boolean shared; // a PC shared with this account: no host actions or screen switching
+     private final boolean mac; // Mac host: Mac shortcuts on the menu (Win = Command, Alt = Option there)
+ 
+-    public StreamControls(Game game, FrameLayout root, NvConnection conn, String hostIp, String hostOs) {
++    public StreamControls(Game game, FrameLayout root, NvConnection conn, String hostIp, String hostOs, boolean shared) {
++        this.shared = shared;
+         this.game = game;
+         this.root = root;
+         this.conn = conn;
+@@ -338,7 +340,7 @@ public class StreamControls {
+ 
+         List<View> acts = new ArrayList<>();
+         acts.add(tile("✕", s(R.string.sol_sc_quit), true, () -> game.finish()));
+-        acts.add(tile("⇄", s(R.string.sol_sc_screen), false, closing(this::pickScreen)));
++        if (!shared) acts.add(tile("⇄", s(R.string.sol_sc_screen), false, closing(this::pickScreen)));
+         acts.add(tile("●", s(R.string.sol_sc_record), false, () -> toast(s(R.string.sol_sc_no_record))));
+         acts.add(tile("▢", s(R.string.sol_sc_screenshot), false, closing(() ->
+                 ui.postDelayed(() -> Screenshot.take(game, game.getStreamView(), this::toast), 300))));
+@@ -349,7 +351,7 @@ public class StreamControls {
+         });
+         acts.add(sound);
+         acts.add(tile("▭", s(R.string.sol_sc_desktop), false, closing(() -> { if (mac) combo(0x7A); else combo(0x5B, 0x44); }))); // F11 / Win+D
+-        acts.add(tile("⊡", s(R.string.sol_sc_lock), false, closing(() -> hostAction("lock"))));
++        if (!shared) acts.add(tile("⊡", s(R.string.sol_sc_lock), false, closing(() -> hostAction("lock"))));
+         View rot = tile("⟳", s(R.string.sol_sc_rotate, s(ROT[sp.getInt("rotation", 0) % 3])), false, null);
+         rot.setOnClickListener(v -> {
+             int r = (sp.getInt("rotation", 0) + 1) % 3;
+@@ -357,11 +359,13 @@ public class StreamControls {
+             label(v).setText(s(R.string.sol_sc_rotate, s(ROT[r])).toUpperCase());
+         });
+         acts.add(rot);
+-        acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_sc_confirm_shutdown), "shutdown")));
+-        acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_sc_confirm_restart), "restart")));
+-        acts.add(tile("⚙", s(R.string.sol_settings), false, closing(() -> hostAction("control"))));
+-        acts.add(tile("▤", s(R.string.sol_sc_task_mgr), false, closing(() -> hostAction("taskmgr"))));
+-        acts.add(tile("▦", s(R.string.sol_sc_files), false, closing(() -> hostAction("explorer"))));
++        if (!shared) {
++            acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_sc_confirm_shutdown), "shutdown")));
++            acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_sc_confirm_restart), "restart")));
++            acts.add(tile("⚙", s(R.string.sol_settings), false, closing(() -> hostAction("control"))));
++            acts.add(tile("▤", s(R.string.sol_sc_task_mgr), false, closing(() -> hostAction("taskmgr"))));
++            acts.add(tile("▦", s(R.string.sol_sc_files), false, closing(() -> hostAction("explorer"))));
++        }
+         acts.add(tile("⇪", s(R.string.sol_sc_send_files), false, closing(this::pickFiles)));
+         if (mac) acts.add(tile("⌘", s(R.string.sol_sc_force_quit), false, closing(() -> combo(0xA4, 0x5B, 0x1B)))); // ⌥⌘Esc
+         else acts.add(tile("⌘", "C+A+Del", false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index dcc9c6f9..ead67fc9 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -10,6 +10,11 @@
+     <string name="sol_signin_fail">無法開始登入。</string>
+     <string name="sol_empty">目前沒有上線的電腦。請在你的電腦上開啟 Solinear 的主機功能。</string>
+     <string name="sol_asleep">睡眠中</string>
++    <string name="sol_shared_with_you">與你共用</string>
++    <string name="sol_shared_by">由 %1$s 共用</string>
++    <string name="sol_ask_owner">正在等待擁有者允許你連線…</string>
++    <string name="sol_owner_denied">擁有者沒有允許你連線（或沒有及時回應）。</string>
++    <string name="sol_guest_old">那台電腦的 Solinear 版本太舊，不支援訪客。</string>
+     <string name="sol_wake">喚醒</string>
+     <string name="sol_asleep_toast">%1$s 正在睡眠。家中的 Solinear Waker 可以把它喚醒。</string>
+     <string name="sol_net_fail">網路無法啟動：%1$s</string>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index d5ae3beb..4b2ac8cf 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -11,6 +11,11 @@
+     <string name="sol_signin_fail">Could not start sign-in.</string>
+     <string name="sol_empty">No PCs online. Turn on hosting in Solinear on your PC.</string>
+     <string name="sol_asleep">Asleep</string>
++    <string name="sol_shared_with_you">Shared with you</string>
++    <string name="sol_shared_by">Shared by %1$s</string>
++    <string name="sol_ask_owner">Waiting for the owner to let you in...</string>
++    <string name="sol_owner_denied">The owner did not let you in (or did not answer in time).</string>
++    <string name="sol_guest_old">The Solinear on that PC is too old for guests.</string>
+     <string name="sol_wake">Wake</string>
+     <string name="sol_asleep_toast">%1$s is asleep. A Solinear Waker at home can wake it.</string>
+     <string name="sol_net_fail">Network failed to start: %1$s</string>
+-- 
+2.51.1.windows.1
+

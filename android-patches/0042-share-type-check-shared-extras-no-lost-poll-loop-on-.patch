@@ -1,0 +1,147 @@
+From 72da9bba231f6a43076af01f917a94aa9283d373 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:14:25 +0800
+Subject: [PATCH 42/51] share: type-check shared extras, no lost poll loop on
+ resume, blank file names, say when shared text is skipped
+
+---
+ .../main/java/com/solinear/ShareActivity.java | 45 ++++++++++++-------
+ .../java/com/solinear/stream/HostFiles.java   |  3 +-
+ .../res/values-zh-rTW/sol_share_strings.xml   |  1 +
+ app/src/main/res/values/sol_share_strings.xml |  1 +
+ 4 files changed, 32 insertions(+), 18 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/ShareActivity.java b/app/src/main/java/com/solinear/ShareActivity.java
+index 44c90512..1b10b4d2 100644
+--- a/app/src/main/java/com/solinear/ShareActivity.java
++++ b/app/src/main/java/com/solinear/ShareActivity.java
+@@ -23,10 +23,12 @@ import org.json.JSONObject;
+ 
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.List;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
++import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ /**
+  * "Send to my PC" in the share sheet: pick one of your online computers, no stream. Files go to its Files folder,
+@@ -41,7 +43,9 @@ public class ShareActivity extends Activity {
+     private TextView status;
+     private LinearLayout list;
+     private String shown = ""; // the listed computers, so an unchanged poll keeps the rows (and their focus)
+-    private volatile boolean visible, sending, polling;
++    private volatile boolean visible, sending;
++    private final AtomicBoolean polling = new AtomicBoolean();
++    private boolean textSkipped; // text came along with files: only the files go
+     private final long opened = System.currentTimeMillis();
+ 
+     @Override
+@@ -65,7 +69,8 @@ public class ShareActivity extends Activity {
+         root.setPadding(p, p, p, p);
+         root.addView(Sol.kicker(this, getString(R.string.sol_share_label)));
+         TextView what = Sol.text(this, !files.isEmpty() ? getResources().getQuantityString(R.plurals.sol_share_files, files.size(), files.size()) : text, 14, Sol.TEXT, true);
+-        what.setMaxLines(3);
++        if (textSkipped) what.append("\n" + getString(R.string.sol_share_text_skipped));
++        what.setMaxLines(4);
+         what.setEllipsize(android.text.TextUtils.TruncateAt.END);
+         what.setPadding(0, Sol.dp(this, 8), 0, Sol.dp(this, 12));
+         root.addView(what);
+@@ -87,26 +92,30 @@ public class ShareActivity extends Activity {
+ 
+     /** Only content: URIs: a file: path from another app could point into our own private files. */
+     private void read(Intent in) {
+-        List<Uri> uris = new ArrayList<>();
+-        if (Intent.ACTION_SEND_MULTIPLE.equals(in.getAction())) {
+-            ArrayList<Uri> many = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+-            if (many != null) uris.addAll(many);
+-        } else {
+-            uris.add(in.getParcelableExtra(Intent.EXTRA_STREAM));
++        try { // any app can send anything here: check the types instead of casting
++            Bundle extras = in.getExtras();
++            Object stream = extras == null ? null : extras.get(Intent.EXTRA_STREAM);
++            for (Object u : stream instanceof List ? (List<?>) stream : Collections.singletonList(stream)) {
++                if (u instanceof Uri && "content".equals(((Uri) u).getScheme())) files.add((Uri) u);
++            }
++            CharSequence t = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
++            if (t != null) text = t.toString().trim();
++        } catch (RuntimeException ignored) { } // extras that can't be unpacked: nothing to send
++        if (!files.isEmpty()) {
++            textSkipped = !text.isEmpty();
++            text = "";
+         }
+-        for (Uri u : uris) if (u != null && "content".equals(u.getScheme())) files.add(u);
+-        CharSequence t = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
+-        if (files.isEmpty() && t != null) text = t.toString().trim();
+     }
+ 
+     @Override
+     protected void onResume() {
+         super.onResume();
+         visible = true;
+-        if (!polling && list != null) {
+-            polling = true;
+-            new Thread(this::poll).start();
+-        }
++        if (list != null) startPolling();
++    }
++
++    private void startPolling() {
++        if (polling.compareAndSet(false, true)) new Thread(this::poll).start();
+     }
+ 
+     @Override
+@@ -130,10 +139,12 @@ public class ShareActivity extends Activity {
+                 Thread.sleep(2000);
+             }
+         } catch (Exception e) {
++            polling.set(false);
+             runOnUiThread(() -> status.setText(R.string.sol_net_fail));
+-        } finally {
+-            polling = false;
++            return;
+         }
++        polling.set(false);
++        if (visible) startPolling(); // resumed while this loop was ending
+     }
+ 
+     /** Your own computers that answer now; ones shared with you by another account are left out. */
+diff --git a/app/src/main/java/com/solinear/stream/HostFiles.java b/app/src/main/java/com/solinear/stream/HostFiles.java
+index cdf92a5e..02fa3b9b 100644
+--- a/app/src/main/java/com/solinear/stream/HostFiles.java
++++ b/app/src/main/java/com/solinear/stream/HostFiles.java
+@@ -61,7 +61,8 @@ public final class HostFiles {
+ 
+     private static String name(ContentResolver cr, Uri u) {
+         try (Cursor c = cr.query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+-            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0).replaceAll("[\\\\/:<>\"|?*]", "_");
++            // a name of only spaces and dots is refused by the host
++            if (c != null && c.moveToFirst() && c.getString(0) != null && !c.getString(0).replaceAll("[ .]", "").isEmpty()) return c.getString(0).replaceAll("[\\\\/:<>\"|?*]", "_");
+         } catch (Exception ignored) {}
+         return "file";
+     }
+diff --git a/app/src/main/res/values-zh-rTW/sol_share_strings.xml b/app/src/main/res/values-zh-rTW/sol_share_strings.xml
+index e17d4472..a2adabc1 100644
+--- a/app/src/main/res/values-zh-rTW/sol_share_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_share_strings.xml
+@@ -16,4 +16,5 @@
+     <string name="sol_share_opened">已在 %1$s 開啟（也複製到剪貼簿）。</string>
+     <string name="sol_share_too_long">這段文字太長，無法放進剪貼簿（超過 256 KB）。</string>
+     <string name="sol_share_no_answer">%1$s 沒有回應，請再試一次。</string>
++    <string name="sol_share_text_skipped">一起分享的文字不會傳送。</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_share_strings.xml b/app/src/main/res/values/sol_share_strings.xml
+index 53604800..3555ad2a 100644
+--- a/app/src/main/res/values/sol_share_strings.xml
++++ b/app/src/main/res/values/sol_share_strings.xml
+@@ -17,4 +17,5 @@
+     <string name="sol_share_opened">Opened on %1$s (also on its clipboard).</string>
+     <string name="sol_share_too_long">That text is too long for the clipboard (over 256 KB).</string>
+     <string name="sol_share_no_answer">%1$s didn\'t answer. Try again.</string>
++    <string name="sol_share_text_skipped">The text shared with them won\'t be sent.</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

@@ -1,7 +1,7 @@
 From d489e235988222fda3a3f1fede84e7c576cba3da Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Mon, 30 Nov 2026 09:16:11 +0800
-Subject: [PATCH 3/3] Solinear: stream screen per the approved mock (pointer
+Subject: [PATCH 03/51] Solinear: stream screen per the approved mock (pointer
  fixed to the ring mouse, edge slide, pinch zoom, rotation, docked mouse
  circle, Solinear keyboard with held modifiers, game pad, full menu)
 

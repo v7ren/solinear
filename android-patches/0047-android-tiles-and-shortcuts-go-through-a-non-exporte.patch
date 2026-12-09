@@ -1,0 +1,188 @@
+From b921fbceea4f7dedc107f7d3e341646f1c3fda7c Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:31:19 +0800
+Subject: [PATCH 47/51] android: tiles and shortcuts go through a non-exported
+ trampoline with a per-install token; expire stale actions
+
+---
+ app/src/main/AndroidManifest.xml              |  2 ++
+ .../java/com/solinear/DevicesActivity.java    | 18 ++++++++----
+ .../main/java/com/solinear/PcShortcuts.java   |  2 +-
+ .../main/java/com/solinear/PcTileService.java |  2 +-
+ .../java/com/solinear/ShortcutActivity.java   | 29 +++++++++++++++++++
+ .../java/com/solinear/TilePickActivity.java   |  2 +-
+ .../res/values-zh-rTW/sol_tiles_strings.xml   |  1 +
+ app/src/main/res/values/sol_tiles_strings.xml |  1 +
+ 8 files changed, 49 insertions(+), 8 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/ShortcutActivity.java
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 9ba2c1f8..f38e345b 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -125,6 +125,8 @@
+         <service android:name="com.solinear.ApproveGuard" android:exported="false" android:foregroundServiceType="specialUse">
+             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Long-polls the owner's computers for AI actions waiting for approval; there is no push" />
+         </service>
++        <activity android:name="com.solinear.ShortcutActivity" android:exported="false" android:excludeFromRecents="true"
++            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+         <activity android:name="com.solinear.TilePickActivity" android:exported="false" android:excludeFromRecents="true"
+             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+         <service android:name="com.solinear.PcTileService" android:exported="true" android:label="@string/sol_tile_label"
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 22313dc2..c4518b74 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -106,7 +106,8 @@ public class DevicesActivity extends Activity {
+     private int spinFrame;
+     private static final String[] SPIN = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇"};
+     private volatile boolean visible, polling, working;
+-    private String autoDo, autoIp; // from a home-screen shortcut or Quick Settings tile (PcShortcuts, PcTileService)
++    private String autoDo, autoIp;
++    private long autoAt; // from a home-screen shortcut or Quick Settings tile (PcShortcuts, PcTileService)
+ 
+     @Override
+     protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
+@@ -277,8 +278,12 @@ public class DevicesActivity extends Activity {
+         setContentView(frame);
+         // debug builds only: `adb shell am start -n <pkg>/com.solinear.DevicesActivity --es demo_stream <ip>` opens the
+         // stream screen (controls, menus) against a fake host, for checking the UI without a PC
+-        autoDo = getIntent().getStringExtra("sol_do");
+-        autoIp = getIntent().getStringExtra("sol_ip");
++        // only ShortcutActivity (not exported) knows the token; a bare intent from another app is ignored. Not again after recreate().
++        if (b == null && ShortcutActivity.token(this).equals(getIntent().getStringExtra("sol_tok"))) {
++            autoDo = getIntent().getStringExtra("sol_do");
++            autoIp = getIntent().getStringExtra("sol_ip");
++            autoAt = System.currentTimeMillis();
++        }
+         String demo = getIntent().getStringExtra("demo_stream");
+         if (com.limelight.BuildConfig.DEBUG && demo != null) {
+             startActivity(new Intent(this, Game.class).putExtra(Game.EXTRA_HOST, "127.0.0.1").putExtra(Game.EXTRA_PORT, 9)
+@@ -668,7 +673,9 @@ public class DevicesActivity extends Activity {
+ 
+     /** Runs the one action a shortcut or tile asked for, once its PC is in the list; connect goes through the normal flow (pre-check included). */
+     private void runAuto(List<Device> shown, String state) {
+-        if (autoDo == null || working || !state.equals("Running")) return;
++        if (autoDo == null) return;
++        if (System.currentTimeMillis() - autoAt > 60000 || state.equals("NeedsLogin")) { autoDo = null; return; } // never fire a stale action later
++        if (working || !state.equals("Running")) return;
+         Device d = null;
+         for (Device x : shown) if (!x.header && x.ip.equals(autoIp)) d = x;
+         String act = autoDo;
+@@ -681,13 +688,14 @@ public class DevicesActivity extends Activity {
+             else toast(getString(R.string.sol_asleep_toast, pc.name));
+         } else if (pc.asleep) toast(getString(R.string.sol_asleep_toast, pc.name));
+         else if (act.equals("connect")) connect(pc);
+-        else if (pc.shared) return; // lock and sleep are owner-only
++        else if (pc.shared) toast(getString(R.string.sol_tile_cant)); // lock and sleep are owner-only
+         else if (act.equals("lock")) bg(() -> {
+             try { if (!net.call("POST", "/peer/" + pc.ip + "/agent/action", new JSONObject().put("action", "lock"), 10000).ok()) toast(getString(R.string.sol_action_failed)); }
+             catch (Exception e) { toast(getString(R.string.sol_action_failed)); }
+         });
+         else if (act.equals("sleep") && pc.sleepOk) new AlertDialog.Builder(this).setMessage(getString(R.string.sol_confirm_sleep, pc.name))
+                 .setPositiveButton(R.string.sol_yes, (x, w) -> hostAction(pc, R.string.sol_sleep)).setNegativeButton(R.string.sol_cancel, null).show();
++        else toast(getString(R.string.sol_tile_cant));
+     }
+ 
+     /** Same call as StreamControls.hostAction. */
+diff --git a/app/src/main/java/com/solinear/PcShortcuts.java b/app/src/main/java/com/solinear/PcShortcuts.java
+index 66ab4ed0..ffcec01a 100644
+--- a/app/src/main/java/com/solinear/PcShortcuts.java
++++ b/app/src/main/java/com/solinear/PcShortcuts.java
+@@ -48,7 +48,7 @@ final class PcShortcuts {
+ 
+     private static void pin(Activity a, String ip, String name, String act, String label) {
+         if (Build.VERSION.SDK_INT < 26) return;
+-        Intent in = new Intent(a, DevicesActivity.class).setAction(Intent.ACTION_VIEW).putExtra("sol_do", act).putExtra("sol_ip", ip);
++        Intent in = new Intent(a, ShortcutActivity.class).setAction(Intent.ACTION_VIEW).putExtra("sol_do", act).putExtra("sol_ip", ip);
+         ShortcutInfo si = new ShortcutInfo.Builder(a, "pc_" + act + "_" + ip).setShortLabel(label + " " + name).setLongLabel(label + " " + name)
+                 .setIcon(Icon.createWithResource(a, a.getApplicationInfo().icon)).setIntent(in).build();
+         a.getSystemService(ShortcutManager.class).requestPinShortcut(si, null);
+diff --git a/app/src/main/java/com/solinear/PcTileService.java b/app/src/main/java/com/solinear/PcTileService.java
+index 60fd3dc2..0f28a0d5 100644
+--- a/app/src/main/java/com/solinear/PcTileService.java
++++ b/app/src/main/java/com/solinear/PcTileService.java
+@@ -22,7 +22,7 @@ public class PcTileService extends TileService {
+     @Override public void onClick() {
+         String ip = getSharedPreferences("solinear", MODE_PRIVATE).getString("tile_ip", null);
+         Intent in = ip == null ? new Intent(this, TilePickActivity.class)
+-                : new Intent(this, DevicesActivity.class).setAction(Intent.ACTION_VIEW).putExtra("sol_ip", ip);
++                : new Intent(this, ShortcutActivity.class).putExtra("sol_ip", ip);
+         in.putExtra("sol_do", action()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+         if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 0, in, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+         else startActivityAndCollapse(in);
+diff --git a/app/src/main/java/com/solinear/ShortcutActivity.java b/app/src/main/java/com/solinear/ShortcutActivity.java
+new file mode 100644
+index 00000000..9bac49c1
+--- /dev/null
++++ b/app/src/main/java/com/solinear/ShortcutActivity.java
+@@ -0,0 +1,29 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.os.Bundle;
++
++import java.util.UUID;
++
++/**
++ * Not exported: the only way into DevicesActivity's sol_do / sol_ip. Pinned shortcuts and the tiles point here; it adds a
++ * per-install random token that DevicesActivity checks, so no other app can lock, wake or connect a PC with a bare intent.
++ */
++public class ShortcutActivity extends Activity {
++    static String token(android.content.Context c) {
++        SharedPreferences p = c.getSharedPreferences("solinear", MODE_PRIVATE);
++        String t = p.getString("sol_tok", null);
++        if (t == null) p.edit().putString("sol_tok", t = UUID.randomUUID().toString()).apply();
++        return t;
++    }
++
++    @Override protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        Intent in = getIntent();
++        startActivity(new Intent(this, DevicesActivity.class).setAction(Intent.ACTION_VIEW).putExtra("sol_tok", token(this))
++                .putExtra("sol_do", in.getStringExtra("sol_do")).putExtra("sol_ip", in.getStringExtra("sol_ip")));
++        finish();
++    }
++}
+diff --git a/app/src/main/java/com/solinear/TilePickActivity.java b/app/src/main/java/com/solinear/TilePickActivity.java
+index 56c5a6c2..102788f9 100644
+--- a/app/src/main/java/com/solinear/TilePickActivity.java
++++ b/app/src/main/java/com/solinear/TilePickActivity.java
+@@ -49,7 +49,7 @@ public class TilePickActivity extends Activity {
+         for (int i = 0; i < names.length; i++) names[i] = pcs.get(i)[1];
+         new AlertDialog.Builder(this).setTitle(R.string.sol_tile_pick).setItems(names, (d, i) -> {
+             getSharedPreferences("solinear", MODE_PRIVATE).edit().putString("tile_ip", pcs.get(i)[0]).putString("tile_name", pcs.get(i)[1]).apply();
+-            startActivity(new Intent(this, DevicesActivity.class).setAction(Intent.ACTION_VIEW)
++            startActivity(new Intent(this, ShortcutActivity.class)
+                     .putExtra("sol_do", getIntent().getStringExtra("sol_do")).putExtra("sol_ip", pcs.get(i)[0]));
+         }).setOnDismissListener(d -> finish()).show();
+     }
+diff --git a/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml b/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+index 039edf45..4df5e6e9 100644
+--- a/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_tiles_strings.xml
+@@ -7,6 +7,7 @@
+     <string name="sol_tile_gone">目前清單中沒有那台電腦。</string>
+     <string name="sol_tile_use">設為快速設定圖磚的電腦</string>
+     <string name="sol_tile_set">快速設定圖磚現在使用 %1$s。</string>
++    <string name="sol_tile_cant">那台電腦無法執行這個動作。</string>
+     <string name="sol_add_home">加到主畫面</string>
+     <string name="sol_pin_unsupported">你的桌面不支援釘選捷徑。</string>
+ </resources>
+diff --git a/app/src/main/res/values/sol_tiles_strings.xml b/app/src/main/res/values/sol_tiles_strings.xml
+index e5c28d7e..911a0fc6 100644
+--- a/app/src/main/res/values/sol_tiles_strings.xml
++++ b/app/src/main/res/values/sol_tiles_strings.xml
+@@ -7,6 +7,7 @@
+     <string name="sol_tile_gone">That computer is not on your list right now.</string>
+     <string name="sol_tile_use">Use for Quick Settings tile</string>
+     <string name="sol_tile_set">Quick Settings tiles now use %1$s.</string>
++    <string name="sol_tile_cant">That computer can't do that.</string>
+     <string name="sol_add_home">Add to home screen</string>
+     <string name="sol_pin_unsupported">Your launcher can\'t pin shortcuts.</string>
+ </resources>
+-- 
+2.51.1.windows.1
+

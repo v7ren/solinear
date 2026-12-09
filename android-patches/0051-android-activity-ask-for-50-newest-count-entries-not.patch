@@ -1,0 +1,44 @@
+From bed1c0ffd8cf67ca4ad78941383dcb8f287fa0e7 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:45:18 +0800
+Subject: [PATCH 51/51] android activity: ask for 50 newest, count entries not
+ views, name fallback
+
+---
+ app/src/main/java/com/solinear/ActivityLogActivity.java | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/ActivityLogActivity.java b/app/src/main/java/com/solinear/ActivityLogActivity.java
+index b81205de..7fa71e5c 100644
+--- a/app/src/main/java/com/solinear/ActivityLogActivity.java
++++ b/app/src/main/java/com/solinear/ActivityLogActivity.java
+@@ -32,7 +32,7 @@ public class ActivityLogActivity extends Activity {
+         root.setOrientation(LinearLayout.VERTICAL);
+         int p = Sol.dp(this, 12);
+         root.setPadding(p, p, p, p);
+-        root.addView(Sol.text(this, getIntent().getStringExtra("name") + " · " + getString(R.string.sol_activity), 18, Sol.TEXT, true));
++        root.addView(Sol.text(this, (getIntent().getStringExtra("name") != null ? getIntent().getStringExtra("name") : "this PC") + " · " + getString(R.string.sol_activity), 18, Sol.TEXT, true));
+         status = Sol.text(this, getString(R.string.sol_activity_loading), 13, Sol.DIM, false);
+         root.addView(status);
+         list = new LinearLayout(this);
+@@ -51,7 +51,7 @@ public class ActivityLogActivity extends Activity {
+         new Thread(() -> {
+             JSONArray rows = null;
+             try {
+-                SolinearNet.Result r = net.call("GET", "/peer/" + ip + "/agent/activity", null, 15000);
++                SolinearNet.Result r = net.call("GET", "/peer/" + ip + "/agent/activity?limit=50", null, 15000);
+                 if (r.ok()) rows = new JSONArray(r.raw);
+             } catch (Exception e) { Diag.detail(e.toString()); }
+             JSONArray got = rows;
+@@ -80,7 +80,7 @@ public class ActivityLogActivity extends Activity {
+         if (rows == null) { status.setText(R.string.sol_activity_failed); return; }
+         status.setText(R.string.sol_activity_empty);
+         status.setVisibility(rows.length() == 0 ? android.view.View.VISIBLE : android.view.View.GONE);
+-        for (int i = rows.length() - 1; i >= 0 && list.getChildCount() < 50; i--) { // the host sends oldest first
++        for (int i = 0; i < rows.length() && i < 50; i++) { // the host sends newest first
+             JSONObject o = rows.optJSONObject(i);
+             if (o == null) continue;
+             int res = label(o.optString("kind"));
+-- 
+2.51.1.windows.1
+

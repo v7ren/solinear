@@ -1,0 +1,35 @@
+From b74b1e608b93f1084830dea725ef6ebc0183094f Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 09:05:50 +0800
+Subject: [PATCH 41/51] share: keep "Looking" for 15 s before saying no
+ computer is reachable
+
+---
+ app/src/main/java/com/solinear/ShareActivity.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/ShareActivity.java b/app/src/main/java/com/solinear/ShareActivity.java
+index 0d91846e..44c90512 100644
+--- a/app/src/main/java/com/solinear/ShareActivity.java
++++ b/app/src/main/java/com/solinear/ShareActivity.java
+@@ -42,6 +42,7 @@ public class ShareActivity extends Activity {
+     private LinearLayout list;
+     private String shown = ""; // the listed computers, so an unchanged poll keeps the rows (and their focus)
+     private volatile boolean visible, sending, polling;
++    private final long opened = System.currentTimeMillis();
+ 
+     @Override
+     protected void attachBaseContext(Context base) { super.attachBaseContext(Lang.wrap(base)); }
+@@ -158,7 +159,8 @@ public class ShareActivity extends Activity {
+             if (sending) return;
+             if (state.equals("NeedsLogin")) status.setText(R.string.sol_share_sign_in);
+             else if (!state.equals("Running")) status.setText(R.string.sol_starting);
+-            else if (shown.isEmpty()) status.setText(found.isEmpty() ? R.string.sol_share_none : R.string.sol_share_pick);
++            else if (shown.isEmpty() && found.isEmpty()) // a cold start over a relay takes a while to reach anyone
++                status.setText(System.currentTimeMillis() - opened < 15000 ? R.string.sol_share_looking : R.string.sol_share_none);
+             show(found);
+         });
+     }
+-- 
+2.51.1.windows.1
+

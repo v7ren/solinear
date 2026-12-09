@@ -1,0 +1,168 @@
+From 1bdbcde4806c9fa2121c81d296cc23b62203be2c Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Wed, 9 Dec 2026 08:58:18 +0800
+Subject: [PATCH 38/51] U14: stream menu top row of four, Restart and Shut down
+ behind Power, drag speed slider
+
+---
+ .../com/solinear/stream/StreamControls.java   | 43 +++++++++++--------
+ .../main/res/values-zh-rTW/sol_strings.xml    | 10 ++---
+ app/src/main/res/values/sol_strings.xml       | 10 ++---
+ 3 files changed, 32 insertions(+), 31 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 600a74df..4ad24669 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -39,6 +39,7 @@ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
+ import com.limelight.preferences.PreferenceConfiguration;
+ import com.solinear.SolinearNet;
++import com.solinear.ui.Sliders;
+ import com.solinear.ui.Sol;
+ 
+ import org.json.JSONArray;
+@@ -415,17 +416,24 @@ public class StreamControls {
+         gl.topMargin = dp(6);
+         panel.addView(link(s(R.string.sol_sc_gestures), closing(() -> gestures.setVisibility(View.VISIBLE))), gl);
+ 
+-        List<View> acts = new ArrayList<>();
+-        acts.add(tile("✕", s(R.string.sol_sc_quit), true, () -> game.finish()));
+-        if (!shared) acts.add(tile("⇄", s(R.string.sol_sc_screen), false, closing(this::pickScreen)));
+-        acts.add(tile("▢", s(R.string.sol_sc_screenshot), false, closing(() ->
+-                ui.postDelayed(() -> Screenshot.take(game, game.getStreamView(), this::toast), 300))));
+-        View sound = tile("♪", s(R.string.sol_sc_sound_on), false, null);
++        // the four used most, on top
++        List<View> top = new ArrayList<>();
++        top.add(tile("⌨", s(R.string.sol_sc_keyboard), false, this::openKeyboard));
++        if (!shared) top.add(tile("⇄", s(R.string.sol_sc_screen), false, closing(this::pickScreen)));
++        View sound = tile("♪", s(AndroidAudioRenderer.muted ? R.string.sol_sc_sound_off : R.string.sol_sc_sound_on), false, null);
+         sound.setOnClickListener(v -> {
+             AndroidAudioRenderer.muted = !AndroidAudioRenderer.muted;
+             label(v).setText(s(AndroidAudioRenderer.muted ? R.string.sol_sc_sound_off : R.string.sol_sc_sound_on).toUpperCase());
+         });
+-        acts.add(sound);
++        top.add(sound);
++        top.add(tile("✕", s(R.string.sol_sc_quit), true, () -> game.finish()));
++        View topRow = grid(top);
++        topRow.setPadding(0, dp(10), 0, dp(10));
++        panel.addView(topRow);
++
++        List<View> acts = new ArrayList<>();
++        acts.add(tile("▢", s(R.string.sol_sc_screenshot), false, closing(() ->
++                ui.postDelayed(() -> Screenshot.take(game, game.getStreamView(), this::toast), 300))));
+         acts.add(tile("▭", s(R.string.sol_sc_desktop), false, closing(() -> { if (mac) combo(0x7A); else combo(0x5B, 0x44); }))); // F11 / Win+D
+         if (!shared) acts.add(tile("⊡", s(R.string.sol_sc_lock), false, closing(() -> hostAction("lock"))));
+         View rot = tile("⟳", s(R.string.sol_sc_rotate, s(ROT[sp.getInt("rotation", 0) % 3])), false, null);
+@@ -436,8 +444,6 @@ public class StreamControls {
+         });
+         acts.add(rot);
+         if (!shared) {
+-            acts.add(tile("⏻", s(R.string.sol_shut_down), true, () -> confirm(s(R.string.sol_confirm_shutdown, pcName), "shutdown")));
+-            acts.add(tile("↻", s(R.string.sol_restart), true, () -> confirm(s(R.string.sol_confirm_restart, pcName), "restart")));
+             acts.add(tile("⚙", s(R.string.sol_sc_pc_settings), false, closing(() -> hostAction("control"))));
+             acts.add(tile("▤", s(R.string.sol_sc_task_mgr), false, closing(() -> hostAction("taskmgr"))));
+             acts.add(tile("▦", s(R.string.sol_sc_files), false, closing(() -> hostAction("explorer"))));
+@@ -445,6 +451,7 @@ public class StreamControls {
+         acts.add(tile("⇪", s(R.string.sol_sc_send_files), false, closing(this::pickFiles)));
+         if (mac) acts.add(tile("⌘", s(R.string.sol_sc_force_quit), false, closing(() -> combo(0xA4, 0x5B, 0x1B)))); // ⌥⌘Esc
+         else acts.add(tile("⌘", s(R.string.sol_sc_cad), false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
++        if (!shared) acts.add(tile("⏻", s(R.string.sol_sc_power), true, this::pickPower));
+         panel.addView(grid(acts));
+ 
+         panel.addView(section(s(R.string.sol_sc_mouse)));
+@@ -455,18 +462,11 @@ public class StreamControls {
+                 }));
+         panel.addView(toggle(s(R.string.sol_sc_vmouse), null, sp.getBoolean("vmouse_on", true), vp::setMouseEnabled));
+         panel.addView(toggle(s(R.string.sol_sc_gaming), s(R.string.sol_sc_gaming_hint), false, vp::setGaming));
+-        float[] speeds = {0.75f, 1.5f, 2.5f, 4f};
+-        float cur = sp.getFloat(Viewport.LOOK_SPEED, 1.5f);
+-        int si = 0;
+-        for (int i = 1; i < speeds.length; i++) if (Math.abs(speeds[i] - cur) < Math.abs(speeds[si] - cur)) si = i;
+-        panel.addView(section(s(R.string.sol_sc_drag_speed)));
+-        panel.addView(Sol.segmented(game, new String[]{s(R.string.sol_sc_slow), s(R.string.sol_sc_normal), s(R.string.sol_sc_fast), s(R.string.sol_sc_very_fast)}, si,
+-                i -> sp.edit().putFloat(Viewport.LOOK_SPEED, speeds[i]).apply()));
++        panel.addView(Sliders.dragSpeed(game));
+         panel.addView(toggle(s(R.string.sol_sc_lock_view), s(R.string.sol_sc_lock_view_hint), false, vp::setViewLocked));
+ 
+         panel.addView(section(s(R.string.sol_sc_keyboard)));
+         panel.addView(grid(Arrays.asList(
+-                tile("⌨", s(R.string.sol_sc_keyboard), false, this::openKeyboard),
+                 tile("✎", s(R.string.sol_sc_custom), false, () -> { openKeyboard(); keyBar.openCustom(); }),
+                 tile("✚", s(R.string.sol_sc_game_pad), false, closing(() -> pad.setVisibility(View.VISIBLE))),
+                 tile("◎", s(R.string.sol_sc_controller), false, closing(this::openController)))));
+@@ -570,6 +570,15 @@ public class StreamControls {
+         }).start();
+     }
+ 
++    private void pickPower() {
++        new AlertDialog.Builder(game).setTitle(R.string.sol_sc_power)
++                .setItems(new String[]{s(R.string.sol_restart), s(R.string.sol_shut_down)}, (d, i) -> {
++                    if (i == 0) confirm(s(R.string.sol_confirm_restart, pcName), "restart");
++                    else confirm(s(R.string.sol_confirm_shutdown, pcName), "shutdown");
++                })
++                .setNegativeButton(R.string.sol_cancel, null).show();
++    }
++
+     private void confirm(String msg, String action) {
+         new AlertDialog.Builder(game).setMessage(msg)
+                 .setPositiveButton(R.string.sol_yes, (d, w) -> { closeSheet(); hostAction(action); })
+diff --git a/app/src/main/res/values-zh-rTW/sol_strings.xml b/app/src/main/res/values-zh-rTW/sol_strings.xml
+index 20a18914..08162d4e 100644
+--- a/app/src/main/res/values-zh-rTW/sol_strings.xml
++++ b/app/src/main/res/values-zh-rTW/sol_strings.xml
+@@ -165,8 +165,9 @@
+     <string name="sol_sc_quit">中斷連線</string>
+     <string name="sol_sc_screen">螢幕</string>
+     <string name="sol_sc_screenshot">截圖</string>
+-    <string name="sol_sc_sound_on">聲音開</string>
+-    <string name="sol_sc_sound_off">聲音關</string>
++    <string name="sol_sc_sound_on">聲音：開</string>
++    <string name="sol_sc_sound_off">聲音：關</string>
++    <string name="sol_sc_power">電源</string>
+     <string name="sol_sc_desktop">桌面</string>
+     <string name="sol_sc_lock">鎖定</string>
+     <string name="sol_sc_rotate">旋轉：%1$s</string>
+@@ -183,11 +184,6 @@
+     <string name="sol_sc_vmouse">虛擬滑鼠</string>
+     <string name="sol_sc_gaming">遊戲模式</string>
+     <string name="sol_sc_gaming_hint">為 3D 遊戲鎖定滑鼠；拖曳 = 轉動視角（不點擊），輕點 = 點擊</string>
+-    <string name="sol_sc_drag_speed">拖曳速度（遊戲模式、滑鼠搖桿）</string>
+-    <string name="sol_sc_slow">慢</string>
+-    <string name="sol_sc_normal">普通</string>
+-    <string name="sol_sc_fast">快</string>
+-    <string name="sol_sc_very_fast">很快</string>
+     <string name="sol_sc_lock_view">鎖定縮放與位置</string>
+     <string name="sol_sc_lock_view_hint">避免不小心縮放或平移</string>
+     <string name="sol_sc_keyboard">鍵盤</string>
+diff --git a/app/src/main/res/values/sol_strings.xml b/app/src/main/res/values/sol_strings.xml
+index c6684d7c..ad5f09f5 100644
+--- a/app/src/main/res/values/sol_strings.xml
++++ b/app/src/main/res/values/sol_strings.xml
+@@ -170,8 +170,9 @@
+     <string name="sol_sc_quit">Disconnect</string>
+     <string name="sol_sc_screen">Screen</string>
+     <string name="sol_sc_screenshot">Screenshot</string>
+-    <string name="sol_sc_sound_on">Sound on</string>
+-    <string name="sol_sc_sound_off">Sound off</string>
++    <string name="sol_sc_sound_on">Sound: on</string>
++    <string name="sol_sc_sound_off">Sound: off</string>
++    <string name="sol_sc_power">Power</string>
+     <string name="sol_sc_desktop">Desktop</string>
+     <string name="sol_sc_lock">Lock</string>
+     <string name="sol_sc_rotate">Rotate: %1$s</string>
+@@ -188,11 +189,6 @@
+     <string name="sol_sc_vmouse">Virtual mouse</string>
+     <string name="sol_sc_gaming">Gaming mode</string>
+     <string name="sol_sc_gaming_hint">mouse captured for 3D games; drag = look around (no click), tap = click</string>
+-    <string name="sol_sc_drag_speed">Drag speed (gaming mode, mouse stick)</string>
+-    <string name="sol_sc_slow">Slow</string>
+-    <string name="sol_sc_normal">Normal</string>
+-    <string name="sol_sc_fast">Fast</string>
+-    <string name="sol_sc_very_fast">Very fast</string>
+     <string name="sol_sc_lock_view">Lock zoom and position</string>
+     <string name="sol_sc_lock_view_hint">no accidental pinch or pan</string>
+     <string name="sol_sc_keyboard">Keyboard</string>
+-- 
+2.51.1.windows.1
+
