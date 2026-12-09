@@ -29,38 +29,38 @@ const choice = (title, key, options) => ({
 });
 const macHost = () => info.os === "mac";
 const act = (name, label) => ({ label, run: () => { call("toolbar_action", { name }); closeMenu(); } });
-const confirmAct = (name, label) => ({ label, run: () => push({ confirm: `${label} ${info.name}?`, yes: label, run: () => { call("toolbar_action", { name }); closeMenu(); } }) });
+const confirmAct = (name, label) => ({ label, run: () => push({ confirm: t("confirmAct", label, info.name), yes: label, run: () => { call("toolbar_action", { name }); closeMenu(); } }) });
 
 const views = {
   root: () => ({ items: [
-    { label: "Desktop", go: views.desktop },
-    { label: "Keyboard and shortcuts", go: views.keyboard },
+    { label: t("tbDesktop"), go: views.desktop },
+    { label: t("tbKeyboard"), go: views.keyboard },
     "sep",
-    { label: `Send files to ${info.name || "host"}…`, run: async () => { await call("toolbar_send", { folder: false }); closeMenu(); } },
-    { label: "Send a folder…", run: async () => { await call("toolbar_send", { folder: true }); closeMenu(); } },
+    { label: t("tbSendTo", info.name || t("tbHost")), run: async () => { await call("toolbar_send", { folder: false }); closeMenu(); } },
+    { label: t("tbSendFolder"), run: async () => { await call("toolbar_send", { folder: true }); closeMenu(); } },
     "sep",
-    { label: "Stream stats", hint: `${MOD}+S`, run: () => { call("toolbar_combo", { key: "s" }); closeMenu(); } },
+    { label: t("tbStats"), hint: `${MOD}+S`, run: () => { call("toolbar_combo", { key: "s" }); closeMenu(); } },
     "sep",
-    { label: "End session", hint: `${MOD}+Q`, run: () => { call("toolbar_end"); closeMenu(); } },
+    { label: t("tbEnd"), hint: `${MOD}+Q`, run: () => { call("toolbar_end"); closeMenu(); } },
   ] }),
-  desktop: () => ({ title: "Desktop", items: [
-    ...(info.shared ? [] : info.screens || []).slice(0, 12).map((s, i) => ({ label: `Screen ${i + 1}` + (s.w ? `  (${s.w}×${s.h})` : ""), check: s.id === info.current_screen,
+  desktop: () => ({ title: t("tbDesktop"), items: [
+    ...(info.shared ? [] : info.screens || []).slice(0, 12).map((s, i) => ({ label: t("screenN", i + 1) + (s.w ? `  (${s.w}×${s.h})` : ""), check: s.id === info.current_screen,
       run: () => { switchScreen(s.id); closeMenu(); } })),
-    "sep", { note: "Changes below reconnect the stream" },
-    { label: "Quality", go: () => choice("Quality", "quality", [["Smoother", "smoother"], ["Auto", "auto"], ["Sharper", "sharper"]]) },
-    { label: "Resolution", go: () => choice("Resolution", "size", [["Match this screen", null], ["1280×720", "1280x720"], ["1920×1080", "1920x1080"], ["2560×1440", "2560x1440"], ["3840×2160", "3840x2160"]]) },
-    { label: "Frame rate", go: () => choice("Frame rate", "fps", [["Match this screen", null], ["30 fps", 30], ["60 fps", 60], ["120 fps", 120], ["144 fps", 144]]) },
-    { label: "Window", go: () => choice("Window", "display_mode", [["Borderless fullscreen", "borderless"], ["Windowed", "windowed"], ["Fullscreen (hides this toolbar)", "fullscreen"]]) },
+    "sep", { note: t("tbNote") },
+    { label: t("quality"), go: () => choice(t("quality"), "quality", [[t("tbSmoother"), "smoother"], [t("auto"), "auto"], [t("tbSharper"), "sharper"]]) },
+    { label: t("resolution"), go: () => choice(t("resolution"), "size", [[t("tbMatch"), null], ["1280×720", "1280x720"], ["1920×1080", "1920x1080"], ["2560×1440", "2560x1440"], ["3840×2160", "3840x2160"]]) },
+    { label: t("frameRate"), go: () => choice(t("frameRate"), "fps", [[t("tbMatch"), null], ["30 fps", 30], ["60 fps", 60], ["120 fps", 120], ["144 fps", 144]]) },
+    { label: t("window"), go: () => choice(t("window"), "display_mode", [[t("tbBorderless"), "borderless"], [t("tbWindowed"), "windowed"], [t("tbFullscreen"), "fullscreen"]]) },
     { label: "HDR", check: !!opts.hdr, run: () => reconnect({ hdr: !opts.hdr }) },
-    { label: "Reverse scroll", check: !!opts.reverse_scroll, run: () => reconnect({ reverse_scroll: !opts.reverse_scroll }) },
+    { label: t("reverseScroll"), check: !!opts.reverse_scroll, run: () => reconnect({ reverse_scroll: !opts.reverse_scroll }) },
   ] }),
-  keyboard: () => ({ title: "Keyboard and shortcuts", items: [
-    ...(info.shared ? [{ note: "This PC is shared with you: its power and system actions are the owner's." }] : [
-    act("lock", "Lock"), confirmAct("signout", "Sign out"), confirmAct("restart", "Restart"), confirmAct("shutdown", "Shut down"),
+  keyboard: () => ({ title: t("tbKeyboard"), items: [
+    ...(info.shared ? [{ note: t("tbShared") }] : [
+    act("lock", t("tbLock")), confirmAct("signout", t("tbSignOut")), confirmAct("restart", t("restart")), confirmAct("shutdown", t("shutdown")),
     "sep",
-    act("explorer", macHost() ? "Finder" : "File Explorer"),
-    act("taskmgr", macHost() ? "Activity Monitor" : "Task Manager"),
-    act("control", macHost() ? "System Settings" : "Control Panel")]),
+    act("explorer", macHost() ? t("tbFinder") : t("tbExplorer")),
+    act("taskmgr", macHost() ? t("tbActMon") : t("tbTaskMgr")),
+    act("control", macHost() ? t("tbSysSettings") : t("tbControl"))]),
   ] }),
 };
 
@@ -76,7 +76,7 @@ function render() {
   p.hidden = false; p.replaceChildren();
   if (v.confirm) {
     p.append(el("div", "ask", v.confirm));
-    const no = el("button", "", "Cancel"), yes = el("button", "danger", v.yes);
+    const no = el("button", "", t("cancel")), yes = el("button", "danger", v.yes);
     no.onclick = pop; yes.onclick = v.run;
     p.append(el("div", "btns", no, yes));
     no.focus();
@@ -112,11 +112,11 @@ $("menuBtn").onclick = () => ($("panel").hidden ? openMenu() : closeMenu());
 // ---- pill ----
 // hover hints under the pill (a native tooltip doesn't show while the stream has focus)
 const tips = {
-  fullBtn: () => `Fullscreen / window · <b>${MOD}+X</b>`,
+  fullBtn: () => t("tbTipFull", `${MOD}+X`),
   gameBtn: () => gaming
-    ? `Gaming mode is <b>on</b>: the mouse is captured for games. <b>${MOD}+M</b> or click turns it off.`
-    : `Gaming mode is <b>off</b>. <b>${MOD}+M</b> or click turns it on (captures the mouse for 3D games).`,
-  menuBtn: () => "More: screens, quality, host actions, end session",
+    ? t("tbTipGameOn", `${MOD}+M`)
+    : t("tbTipGameOff", `${MOD}+M`),
+  menuBtn: () => t("tbTipMenu"),
 };
 let tipFor = null;
 function showTip(id) {
@@ -128,13 +128,13 @@ for (const id of Object.keys(tips)) {
   $(id).addEventListener("mouseenter", () => showTip(id));
   $(id).addEventListener("mouseleave", () => showTip(null));
 }
-$("fullBtn").ariaLabel = "Fullscreen / window";
+$("fullBtn").ariaLabel = t("tbFullAria");
 $("fullBtn").onclick = () => call("toolbar_combo", { key: "x" });
 const setGaming = (on) => {
   gaming = on; $("gameBtn").setAttribute("aria-pressed", String(on));
-  $("gameBtn").ariaLabel = `Gaming mode ${on ? "on" : "off"} (${MOD}+M)`;
+  $("gameBtn").ariaLabel = t(on ? "tbGameOn" : "tbGameOff", `${MOD}+M`);
   // while the mouse is captured you can't hover for the hint: say how to get out, right under the bar
-  $("gameNote").innerHTML = `<b>${MOD}+M</b> to exit gaming mode`;
+  $("gameNote").innerHTML = t("tbGameExit", `${MOD}+M`);
   $("gameNote").hidden = !on;
   fit();
   if (tipFor === "gameBtn") showTip("gameBtn");
@@ -156,7 +156,7 @@ function paintScreens() {
   box.hidden = list.length < 2;
   box.replaceChildren(...list.map((s, i) => {
     const b = el("button", "", String(i + 1));
-    b.title = `Screen ${i + 1}` + (s.w ? ` (${s.w}×${s.h})` : "") + (i < 12 ? ` · ${MOD}+F${i + 1}` : "");
+    b.title = t("screenN", i + 1) + (s.w ? ` (${s.w}×${s.h})` : "") + (i < 12 ? ` · ${MOD}+F${i + 1}` : "");
     b.setAttribute("aria-pressed", String(s.id === info.current_screen));
     b.onclick = () => switchScreen(s.id);
     return b;
