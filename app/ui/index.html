@@ -30,13 +30,13 @@
   <div class="card signin">
     <svg class="logo lg" aria-hidden="true"><use href="#i-logo"/></svg>
     <h1 class="dot">SOLINEAR</h1>
-    <p class="mono kicker">Stream your PCs anywhere</p>
+    <p class="mono kicker" data-i18n="tagline">Stream your PCs anywhere</p>
     <p id="welcomeText" class="muted"></p>
-    <button class="btn wide" id="signinBtn">Sign in with Tailscale</button>
+    <button class="btn wide" id="signinBtn" data-i18n="signinBtn">Sign in with Tailscale</button>
     <div class="hint" id="signinHint" hidden>
-      <p class="mono">Finish signing in in your browser…</p>
-      <p class="mono">Wrong browser or profile? Paste the link where you want it:</p>
-      <div class="linkrow"><input class="mono" id="signinUrl" readonly aria-label="Sign-in link"><button class="btn-line mono" id="copyUrl">Copy</button></div>
+      <p class="mono" data-i18n="signinWait">Finish signing in in your browser…</p>
+      <p class="mono" data-i18n="signinWrong">Wrong browser or profile? Paste the link where you want it:</p>
+      <div class="linkrow"><input class="mono" id="signinUrl" readonly aria-label="Sign-in link" data-i18n-aria="signinLink"><button class="btn-line mono" id="copyUrl" data-i18n="copy">Copy</button></div>
     </div>
   </div>
 </div>
@@ -50,9 +50,9 @@
         <span class="dot">SOLINEAR</span>
       </div>
       <nav>
-        <button class="nav" data-page="devices"><svg><use href="#i-devices"/></svg><span>Devices</span><span class="mono count" id="navCount">00</span></button>
+        <button class="nav" data-page="devices"><svg><use href="#i-devices"/></svg><span data-i18n="navDevices">Devices</span><span class="mono count" id="navCount">00</span></button>
         <button class="nav" data-page="thispc"><svg><use href="#i-cpu"/></svg><span id="navThis">This PC</span><span class="led" id="navLed"></span></button>
-        <button class="nav" data-page="settings"><svg><use href="#i-sliders"/></svg><span>Settings</span></button>
+        <button class="nav" data-page="settings"><svg><use href="#i-sliders"/></svg><span data-i18n="navSettings">Settings</span></button>
       </nav>
     </div>
     <div class="acct-wrap">
@@ -60,10 +60,10 @@
         <div class="strip-row">
           <div class="grow">
             <div class="strip-title" id="sTitle"></div>
-            <div class="mono tiny"><span id="sSub"></span> <button class="link" id="sNew" hidden>What's new</button></div>
+            <div class="mono tiny"><span id="sSub"></span> <button class="link" id="sNew" hidden data-i18n="whatsNew">What's new</button></div>
           </div>
           <button class="btn" id="sBtn"></button>
-          <button class="strip-x" id="sX" aria-label="Dismiss">&#x2715;</button>
+          <button class="strip-x" id="sX" aria-label="Dismiss" data-i18n-aria="dismiss">&#x2715;</button>
         </div>
         <div class="strip-bar" id="sBar" hidden><i id="sFill"></i></div>
         <p class="small muted strip-notes" id="sNotes" hidden></p>
@@ -73,183 +73,183 @@
           <div class="avatar mono" id="avatar">··</div>
           <div class="grow">
             <div class="acct-name" id="acct"></div>
-            <div class="mono tiny"><span class="led on"></span>SIGNED IN</div>
+            <div class="mono tiny"><span class="led on"></span><span data-i18n="signedInCaps">SIGNED IN</span></div>
           </div>
         </div>
-        <button class="btn-line mono" id="switchBtn">Switch account</button>
+        <button class="btn-line mono" id="switchBtn" data-i18n="switchAccount">Switch account</button>
       </div>
     </div>
   </aside>
 
   <main class="dot-bg">
-    <div id="guestBar" class="banner guest" hidden><span class="led red pulse"></span><span id="guestBarText"></span><button class="mono" id="guestEnd">DISCONNECT</button></div>
-    <div id="banner" class="banner" role="alert" hidden><span class="led red"></span><span id="bannerText"></span><button class="mono" id="bannerX">DISMISS ✕</button></div>
+    <div id="guestBar" class="banner guest" hidden><span class="led red pulse"></span><span id="guestBarText"></span><button class="mono" id="guestEnd" data-i18n="btnDisconnectCaps">DISCONNECT</button></div>
+    <div id="banner" class="banner" role="alert" hidden><span class="led red"></span><span id="bannerText"></span><button class="mono" id="bannerX" data-i18n="dismissCaps">DISMISS ✕</button></div>
 
     <section class="page" id="page-devices">
       <header class="head">
-        <div><div class="mono kicker">01 // YOUR DEVICES</div><h1 class="dot">DEVICES</h1></div>
-        <button class="btn-line mono" id="scanBtn"><svg><use href="#i-refresh"/></svg>REFRESH</button>
+        <div><div class="mono kicker" data-i18n="kDevices">01 // YOUR DEVICES</div><h1 class="dot" data-i18n="devicesTitle">DEVICES</h1></div>
+        <button class="btn-line mono" id="scanBtn"><svg><use href="#i-refresh"/></svg><span data-i18n="refreshCaps">REFRESH</span></button>
       </header>
       <div id="hosts" class="grid" aria-live="polite"></div>
     </section>
 
     <section class="page" id="page-thispc" hidden>
       <header class="head">
-        <div><div class="mono kicker">02 // THIS COMPUTER</div><h1 class="dot" id="thisTitle">THIS PC</h1></div>
-        <div class="mono muted">NAME: <span class="hi" id="deviceName"></span></div>
+        <div><div class="mono kicker" data-i18n="kThis">02 // THIS COMPUTER</div><h1 class="dot" id="thisTitle">THIS PC</h1></div>
+        <div class="mono muted"><span data-i18n="nameLabel">NAME:</span> <span class="hi" id="deviceName"></span></div>
       </header>
       <div class="card pad">
         <div class="row">
-          <div><h2 id="hostTitle">Let my other devices stream this PC</h2><p class="muted small">Only devices signed in to your account can connect.</p></div>
+          <div><h2 id="hostTitle">Let my other devices stream this PC</h2><p class="muted small" data-i18n="onlyYours">Only devices signed in to your account can connect.</p></div>
           <button class="switch lg" id="hostSwitch" role="switch" aria-checked="false" aria-labelledby="hostTitle"></button>
         </div>
         <div class="status">
-          <span class="led" id="hostLed"></span><span class="mono dimc">STATUS:</span><span class="mono hi" id="hostStatus"></span>
+          <span class="led" id="hostLed"></span><span class="mono dimc" data-i18n="statusLabel">STATUS:</span><span class="mono hi" id="hostStatus"></span>
         </div>
         <p class="note mono" id="hostNote" hidden></p>
       </div>
       <div class="card pad" id="macPerms" hidden>
-        <div class="row tight"><span class="mono label"><svg class="sm"><use href="#i-cmd"/></svg>BEFORE THIS MAC CAN BE STREAMED</span><span class="mono tag">MAC ONLY</span></div>
+        <div class="row tight"><span class="mono label"><svg class="sm"><use href="#i-cmd"/></svg><span data-i18n="macBefore">BEFORE THIS MAC CAN BE STREAMED</span></span><span class="mono tag" data-i18n="macOnly">MAC ONLY</span></div>
         <ol class="steps">
-          <li class="perm"><span class="mono tick" id="permSun"></span><div class="grow"><div>Install Sunshine</div><div class="mono tiny">Run this in Terminal, then reopen Solinear: <span id="brewCmd">brew tap LizardByte/homebrew &amp;&amp; brew install sunshine</span></div></div>
-            <button class="btn-line" id="copyBrew">Copy command</button></li>
-          <li class="perm"><span class="mono tick" id="permScreen"></span><div class="grow"><div>Allow Screen Recording</div><div class="mono tiny">Needed to send your screen</div></div>
-            <button class="btn-line" id="allowScreen" hidden>Allow…</button></li>
-          <li class="perm"><span class="mono tick" id="permInput"></span><div class="grow"><div>Allow Accessibility</div><div class="mono tiny">Needed for remote clicks and keys (without it the pointer moves but nothing clicks or types)</div></div>
-            <button class="btn-line" id="allowInput" hidden>Allow…</button></li>
+          <li class="perm"><span class="mono tick" id="permSun"></span><div class="grow"><div data-i18n="installSun">Install Sunshine</div><div class="mono tiny"><span data-i18n="brewRun">Run this in Terminal, then reopen Solinear: </span><span id="brewCmd">brew tap LizardByte/homebrew &amp;&amp; brew install sunshine</span></div></div>
+            <button class="btn-line" id="copyBrew" data-i18n="copyCmd">Copy command</button></li>
+          <li class="perm"><span class="mono tick" id="permScreen"></span><div class="grow"><div data-i18n="allowScreenRec">Allow Screen Recording</div><div class="mono tiny" data-i18n="neededScreen">Needed to send your screen</div></div>
+            <button class="btn-line" id="allowScreen" hidden data-i18n="allowEllipsis">Allow…</button></li>
+          <li class="perm"><span class="mono tick" id="permInput"></span><div class="grow"><div data-i18n="allowAccess">Allow Accessibility</div><div class="mono tiny" data-i18n="neededInput">Needed for remote clicks and keys (without it the pointer moves but nothing clicks or types)</div></div>
+            <button class="btn-line" id="allowInput" hidden data-i18n="allowEllipsis">Allow…</button></li>
         </ol>
-        <p class="mono tiny">Turn Solinear on in the page that opens, then reopen Solinear. Updates may ask again.</p>
+        <p class="mono tiny" data-i18n="macTurnOn">Turn Solinear on in the page that opens, then reopen Solinear. Updates may ask again.</p>
       </div>
       <div class="card pad">
         <div class="row">
-          <div><h2 id="l_login">Start Solinear at login</h2><p class="muted small">Runs in the tray so your devices can reach this computer after a restart. Closing the window keeps it there; Quit is in the tray menu.</p></div>
+          <div><h2 id="l_login" data-i18n="loginTitle">Start Solinear at login</h2><p class="muted small" data-i18n="loginDesc">Runs in the tray so your devices can reach this computer after a restart. Closing the window keeps it there; Quit is in the tray menu.</p></div>
           <button class="switch" id="loginSwitch" role="switch" aria-checked="false" aria-labelledby="l_login"></button>
         </div>
       </div>
       <div class="card pad" id="activityCard">
-        <div class="row"><div><h2>Activity</h2><p class="muted small">Recent connections, files, links and AI commands on this computer. Kept here only.</p></div></div>
+        <div class="row"><div><h2 data-i18n="activity">Activity</h2><p class="muted small" data-i18n="activityDesc">Recent connections, files, links and AI commands on this computer. Kept here only.</p></div></div>
         <div id="activityList"></div>
       </div>
       <div class="card pad" id="guestsCard">
         <div class="row">
-          <div><h2>Guests</h2><p class="muted small">Let a friend on another Tailscale account stream this computer. You decide what they can do. They can never run commands, use AI, restart or lock it, or change its settings.</p></div>
-          <button class="btn-line" id="guestAdd">Add guest</button>
+          <div><h2 data-i18n="guests">Guests</h2><p class="muted small" data-i18n="guestsDesc">Let a friend on another Tailscale account stream this computer. You decide what they can do. They can never run commands, use AI, restart or lock it, or change its settings.</p></div>
+          <button class="btn-line" id="guestAdd" data-i18n="addGuest">Add guest</button>
         </div>
         <div id="guestList"></div>
-        <p class="mono tiny" id="guestMacNote" hidden>A Mac can't limit a guest: every guest here has full control while they stream.</p>
+        <p class="mono tiny" id="guestMacNote" hidden data-i18n="guestMacNote">A Mac can't limit a guest: every guest here has full control while they stream.</p>
       </div>
       <div class="card pad">
-        <div class="mono label sec">PRIVACY</div>
-        <div class="row"><div><div id="l_pb">Black out this computer's screens while someone is connected</div><div class="small muted">Anyone sitting at this computer sees nothing while you stream it.</div></div>
+        <div class="mono label sec" data-i18n="privacy">PRIVACY</div>
+        <div class="row"><div><div id="l_pb" data-i18n="blackout">Black out this computer's screens while someone is connected</div><div class="small muted" data-i18n="blackoutDesc">Anyone sitting at this computer sees nothing while you stream it.</div></div>
           <button class="switch" id="privacy_blackout" role="switch" aria-checked="false" aria-labelledby="l_pb"></button></div>
-        <div class="row line"><div><div id="l_pl">Lock when the stream ends</div><div class="small muted">Windows asks for the password again once you disconnect.</div></div>
+        <div class="row line"><div><div id="l_pl" data-i18n="lockEnd">Lock when the stream ends</div><div class="small muted" data-i18n="lockEndDesc">Windows asks for the password again once you disconnect.</div></div>
           <button class="switch" id="privacy_lock" role="switch" aria-checked="false" aria-labelledby="l_pl"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">NOTIFICATIONS</div>
-        <div class="row"><div><div id="l_nc">Show a notification when someone connects</div><div class="small muted">On this computer, when another device starts streaming it.</div></div>
+        <div class="mono label sec" data-i18n="notifications">NOTIFICATIONS</div>
+        <div class="row"><div><div id="l_nc" data-i18n="notifyConnect">Show a notification when someone connects</div><div class="small muted" data-i18n="notifyConnectDesc">On this computer, when another device starts streaming it.</div></div>
           <button class="switch" id="notify_connect" role="switch" aria-checked="true" aria-labelledby="l_nc"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">AI CONTROL</div>
-        <div class="row"><div><div id="l_ai">Let AI agents use this computer</div><div class="small muted">An AI agent (like Claude Code) on another device signed in to your account can see this screen and use its mouse and keyboard. Off unless you turn it on.</div></div>
+        <div class="mono label sec" data-i18n="aiControl">AI CONTROL</div>
+        <div class="row"><div><div id="l_ai" data-i18n="aiLet">Let AI agents use this computer</div><div class="small muted" data-i18n="aiLetDesc">An AI agent (like Claude Code) on another device signed in to your account can see this screen and use its mouse and keyboard. Off unless you turn it on.</div></div>
           <button class="switch" id="ai_control" role="switch" aria-checked="false" aria-labelledby="l_ai"></button></div>
-        <div class="row line"><div><div id="l_sh">Also let them run commands (as administrator on Windows)</div><div class="small muted">Command prompt / Terminal commands.</div></div>
+        <div class="row line"><div><div id="l_sh" data-i18n="aiShell">Also let them run commands (as administrator on Windows)</div><div class="small muted" data-i18n="aiShellDesc">Command prompt / Terminal commands.</div></div>
           <button class="switch" id="ai_shell" role="switch" aria-checked="false" aria-labelledby="l_sh"></button></div>
-        <div class="row line"><div><div id="l_ap">Ask my phone first</div><div class="small muted" id="approverNote">Commands and new AI sessions wait for Allow / Deny. You can answer here too. Only changeable on this computer.</div></div>
+        <div class="row line"><div><div id="l_ap" data-i18n="askPhone">Ask my phone first</div><div class="small muted" id="approverNote" data-i18n="askPhoneDesc">Commands and new AI sessions wait for Allow / Deny. You can answer here too. Only changeable on this computer.</div></div>
           <button class="switch" id="approve_ask" role="switch" aria-checked="false" aria-labelledby="l_ap"></button></div>
-        <div class="row" id="approverRow" hidden><div class="small muted" id="approverName"></div><button class="btn-line" id="approverRemove">Remove phone</button></div>
+        <div class="row" id="approverRow" hidden><div class="small muted" id="approverName"></div><button class="btn-line" id="approverRemove" data-i18n="removePhone">Remove phone</button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">AGENT MODE</div>
-        <div class="row"><div><div id="l_ag">Let my phone give this computer a task</div><div class="small muted">Send a task in plain words from your phone, and an AI agent already installed here (Claude Code, Codex, Gemini CLI) does it with this computer's screen and keyboard.</div>
+        <div class="mono label sec" data-i18n="agentMode">AGENT MODE</div>
+        <div class="row"><div><div id="l_ag" data-i18n="agentLet">Let my phone give this computer a task</div><div class="small muted" data-i18n="agentLetDesc">Send a task in plain words from your phone, and an AI agent already installed here (Claude Code, Codex, Gemini CLI) does it with this computer's screen and keyboard.</div>
           <ul class="small muted bullets">
-            <li>Shows progress on your phone and asks there before risky steps.</li>
-            <li>Uses your own agent account; nothing goes through our servers.</li>
-            <li>Off unless you turn it on, and only this switch can change it.</li>
+            <li data-i18n="agentB1">Shows progress on your phone and asks there before risky steps.</li>
+            <li data-i18n="agentB2">Uses your own agent account; nothing goes through our servers.</li>
+            <li data-i18n="agentB3">Off unless you turn it on, and only this switch can change it.</li>
           </ul>
           <div class="small muted" id="agentsFound" style="margin-top:6px"></div></div>
           <button class="switch" id="agent_mode" role="switch" aria-checked="false" aria-labelledby="l_ag"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">FILES</div>
-        <div class="row"><div class="grow"><div>Received files go to</div><div class="small muted">Files and folders your other devices send here. Clipboard text is shared both ways while you stream.</div>
-          <div class="linkrow" style="margin-top:8px"><input id="inbox" class="mono" readonly aria-label="Received files folder"><button class="btn-line" id="inboxBtn">Choose…</button></div></div></div>
-        <div class="row line"><div><div id="l_ol">Open links sent from my phone</div><div class="small muted">A link you share to this computer opens in the default browser. Off, it is only copied to the clipboard.</div></div>
+        <div class="mono label sec" data-i18n="filesCaps">FILES</div>
+        <div class="row"><div class="grow"><div data-i18n="receivedTo">Received files go to</div><div class="small muted" data-i18n="receivedDesc">Files and folders your other devices send here. Clipboard text is shared both ways while you stream.</div>
+          <div class="linkrow" style="margin-top:8px"><input id="inbox" class="mono" readonly aria-label="Received files folder" data-i18n-aria="receivedFolder"><button class="btn-line" id="inboxBtn" data-i18n="choose">Choose…</button></div></div></div>
+        <div class="row line"><div><div id="l_ol" data-i18n="openLinks">Open links sent from my phone</div><div class="small muted" data-i18n="openLinksDesc">A link you share to this computer opens in the default browser. Off, it is only copied to the clipboard.</div></div>
           <button class="switch" id="open_links" role="switch" aria-checked="false" aria-labelledby="l_ol"></button></div>
       </div>
     </section>
 
     <section class="page" id="page-settings" hidden>
       <header class="head">
-        <div><div class="mono kicker">03 // CONFIGURATION</div><h1 class="dot">SETTINGS</h1></div>
+        <div><div class="mono kicker" data-i18n="kConfig">03 // CONFIGURATION</div><h1 class="dot" data-i18n="settingsTitle">SETTINGS</h1></div>
       </header>
       <div class="card pad">
-        <div class="mono label sec">01 / STREAM</div>
-        <div class="row"><div><div>Quality</div><div class="small muted">Smooth keeps motion fluid on slow networks</div></div>
-          <div class="seg" data-key="quality"><button data-v="auto">Auto</button><button data-v="smoother">Smooth</button><button data-v="sharper">Sharp</button></div></div>
-        <div class="row line"><div><div>Display mode</div><div class="small muted">How the stream window opens</div></div>
-          <div class="seg" data-key="display_mode"><button data-v="borderless">Borderless</button><button data-v="fullscreen">Fullscreen</button><button data-v="windowed">Window</button></div></div>
+        <div class="mono label sec" data-i18n="sStream">01 / STREAM</div>
+        <div class="row"><div><div data-i18n="quality">Quality</div><div class="small muted" data-i18n="qualityDesc">Smooth keeps motion fluid on slow networks</div></div>
+          <div class="seg" data-key="quality"><button data-v="auto" data-i18n="auto">Auto</button><button data-v="smoother" data-i18n="smooth">Smooth</button><button data-v="sharper" data-i18n="sharp">Sharp</button></div></div>
+        <div class="row line"><div><div data-i18n="displayMode">Display mode</div><div class="small muted" data-i18n="displayModeDesc">How the stream window opens</div></div>
+          <div class="seg" data-key="display_mode"><button data-v="borderless" data-i18n="borderless">Borderless</button><button data-v="fullscreen" data-i18n="fullscreen">Fullscreen</button><button data-v="windowed" data-i18n="window">Window</button></div></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">02 / INPUT</div>
-        <div class="row"><div><div id="l_mk">Match Mac / Windows keys</div><div class="small muted">On a Mac streaming Windows, Cmd works as Ctrl (Cmd+C copies). On Windows streaming a Mac, Ctrl works as Cmd.</div></div>
+        <div class="mono label sec" data-i18n="sInput">02 / INPUT</div>
+        <div class="row"><div><div id="l_mk" data-i18n="matchKeys">Match Mac / Windows keys</div><div class="small muted" data-i18n="matchKeysDesc">On a Mac streaming Windows, Cmd works as Ctrl (Cmd+C copies). On Windows streaming a Mac, Ctrl works as Cmd.</div></div>
           <button class="switch" id="match_keys" role="switch" aria-checked="false" aria-labelledby="l_mk"></button></div>
-        <div class="row line"><div><div id="l_rs">Reverse scroll</div><div class="small muted">Flip the scroll direction when this device controls another. Applies from the next connect; while streaming, use the toolbar's menu → Desktop → Reverse scroll.</div></div>
+        <div class="row line"><div><div id="l_rs" data-i18n="reverseScroll">Reverse scroll</div><div class="small muted" data-i18n="reverseScrollDesc">Flip the scroll direction when this device controls another. Applies from the next connect; while streaming, use the toolbar's menu → Desktop → Reverse scroll.</div></div>
           <button class="switch" id="reverse_scroll" role="switch" aria-checked="false" aria-labelledby="l_rs"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">03 / SHORTCUTS</div>
+        <div class="mono label sec" data-i18n="sShortcuts">03 / SHORTCUTS</div>
         <div class="keys mono">
-          <p><b id="mod">Ctrl+Alt+Shift</b> plus</p>
-          <p><kbd>X</kbd> fullscreen / window</p><p><kbd>M</kbd> gaming mode (mouse for 3D games)</p>
-          <p><kbd>F1</kbd>–<kbd>F12</kbd> show that PC's screen 1–12</p><p><kbd>S</kbd> stats · <kbd>Z</kbd> release mouse · <kbd>Q</kbd> disconnect</p>
+          <p><b id="mod">Ctrl+Alt+Shift</b> <span data-i18n="plus">plus</span></p>
+          <p><kbd>X</kbd> <span data-i18n="kFull">fullscreen / window</span></p><p><kbd>M</kbd> <span data-i18n="kGaming">gaming mode (mouse for 3D games)</span></p>
+          <p><kbd>F1</kbd>–<kbd>F12</kbd> <span data-i18n="kScreens">show that PC's screen 1–12</span></p><p><kbd>S</kbd> <span data-i18n="kStats">stats ·</span> <kbd>Z</kbd> <span data-i18n="kRelease">release mouse ·</span> <kbd>Q</kbd> <span data-i18n="kDisconnect">disconnect</span></p>
         </div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">04 / HELP</div>
-        <div class="row"><div><div>Version</div><div class="small muted">Direct encrypted stream over your own Tailscale network. No Solinear servers.</div></div>
+        <div class="mono label sec" data-i18n="sHelp">04 / HELP</div>
+        <div class="row"><div><div data-i18n="version">Version</div><div class="small muted" data-i18n="versionDesc">Direct encrypted stream over your own Tailscale network. No Solinear servers.</div></div>
           <span class="mono" id="version"></span></div>
-        <div class="row line"><div><div>Something wrong?</div><div class="small muted">Copies a report about this connection (no keys or passwords) to paste to the developers.</div></div>
-          <button class="btn-line" id="copyDiag">Copy diagnostics</button></div>
+        <div class="row line"><div><div data-i18n="wrong">Something wrong?</div><div class="small muted" data-i18n="wrongDesc">Copies a report about this connection (no keys or passwords) to paste to the developers.</div></div>
+          <button class="btn-line" id="copyDiag" data-i18n="copyDiag">Copy diagnostics</button></div>
       </div>
-      <button class="card pad navrow" id="advancedBtn"><div><div class="mono label">ADVANCED</div><div class="small muted">Resolution, frame rate, bitrate, codec, HDR, audio</div></div><span class="mono">&rarr;</span></button>
+      <button class="card pad navrow" id="advancedBtn"><div><div class="mono label" data-i18n="advancedCaps">ADVANCED</div><div class="small muted" data-i18n="advancedDesc">Resolution, frame rate, bitrate, codec, HDR, audio</div></div><span class="mono">&rarr;</span></button>
     </section>
 
     <section class="page" id="page-advanced" hidden>
       <header class="head">
-        <div><div class="mono kicker">03 // STREAMING</div><h1 class="dot">ADVANCED</h1></div>
-        <button class="btn-line mono" id="advBack">&larr; SETTINGS</button>
+        <div><div class="mono kicker" data-i18n="kStreaming">03 // STREAMING</div><h1 class="dot" data-i18n="advancedCaps">ADVANCED</h1></div>
+        <button class="btn-line mono" id="advBack" data-i18n="backSettings">&larr; SETTINGS</button>
       </header>
-      <p class="muted small">Streaming settings. Auto lets Solinear pick for your screen and network; anything you set here overrides it.</p>
+      <p class="muted small" data-i18n="advIntro">Streaming settings. Auto lets Solinear pick for your screen and network; anything you set here overrides it.</p>
       <div class="card pad">
-        <div class="mono label sec">01 / VIDEO</div>
-        <div class="row"><div><div>Resolution</div><div class="small muted">Auto matches that PC's screen shape</div></div>
-          <div class="seg" data-adv="adv_resolution"><button data-v="">Auto</button><button data-v="1280x720">720p</button><button data-v="1920x1080">1080p</button><button data-v="2560x1440">1440p</button><button data-v="3840x2160">4K</button></div></div>
-        <div class="row line"><div><div>Frame rate</div><div class="small muted">Never above that PC's screen refresh rate</div></div>
-          <div class="seg" data-adv="adv_fps"><button data-v="">Auto</button><button data-v="30">30</button><button data-v="60">60</button><button data-v="120">120</button><button data-v="144">144</button></div></div>
-        <div class="row line"><div class="grow"><div>Bitrate <span class="mono hi" id="bitrateVal"></span></div><div class="small muted">Higher is sharper and needs a faster network. Relayed connections stay capped at 10 Mbps.</div>
-          <div class="linkrow" style="margin-top:8px"><input type="range" id="adv_bitrate" min="1" max="150" step="1" aria-label="Bitrate in Mbps"><button class="btn-line" id="bitrateAuto">Auto</button></div></div></div>
-        <div class="row line"><div><div>Video codec</div><div class="small muted">Auto picks what both ends support</div></div>
-          <div class="seg" data-adv="adv_codec"><button data-v="">Auto</button><button data-v="H.264">H.264</button><button data-v="HEVC">HEVC</button><button data-v="AV1">AV1</button></div></div>
-        <div class="row line"><div><div id="l_hdr">HDR</div><div class="small muted">Needs an HDR screen on both ends</div></div>
+        <div class="mono label sec" data-i18n="sVideo">01 / VIDEO</div>
+        <div class="row"><div><div data-i18n="resolution">Resolution</div><div class="small muted" data-i18n="resolutionDesc">Auto matches that PC's screen shape</div></div>
+          <div class="seg" data-adv="adv_resolution"><button data-v="" data-i18n="auto">Auto</button><button data-v="1280x720">720p</button><button data-v="1920x1080">1080p</button><button data-v="2560x1440">1440p</button><button data-v="3840x2160">4K</button></div></div>
+        <div class="row line"><div><div data-i18n="frameRate">Frame rate</div><div class="small muted" data-i18n="frameRateDesc">Never above that PC's screen refresh rate</div></div>
+          <div class="seg" data-adv="adv_fps"><button data-v="" data-i18n="auto">Auto</button><button data-v="30">30</button><button data-v="60">60</button><button data-v="120">120</button><button data-v="144">144</button></div></div>
+        <div class="row line"><div class="grow"><div><span data-i18n="bitrate">Bitrate</span> <span class="mono hi" id="bitrateVal"></span></div><div class="small muted" data-i18n="bitrateDesc">Higher is sharper and needs a faster network. Relayed connections stay capped at 10 Mbps.</div>
+          <div class="linkrow" style="margin-top:8px"><input type="range" id="adv_bitrate" min="1" max="150" step="1" aria-label="Bitrate in Mbps" data-i18n-aria="bitrateAria"><button class="btn-line" id="bitrateAuto" data-i18n="auto">Auto</button></div></div></div>
+        <div class="row line"><div><div data-i18n="codec">Video codec</div><div class="small muted" data-i18n="codecDesc">Auto picks what both ends support</div></div>
+          <div class="seg" data-adv="adv_codec"><button data-v="" data-i18n="auto">Auto</button><button data-v="H.264">H.264</button><button data-v="HEVC">HEVC</button><button data-v="AV1">AV1</button></div></div>
+        <div class="row line"><div><div id="l_hdr">HDR</div><div class="small muted" data-i18n="hdrDesc">Needs an HDR screen on both ends</div></div>
           <button class="switch" id="adv_hdr" role="switch" aria-checked="false" aria-labelledby="l_hdr"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">02 / AUDIO</div>
-        <div class="row"><div><div>Audio</div><div class="small muted">Surround needs speakers or a headset that support it</div></div>
-          <div class="seg" data-adv="adv_audio"><button data-v="">Stereo</button><button data-v="5.1">5.1</button><button data-v="7.1">7.1</button></div></div>
-        <div class="row line"><div><div id="l_ah">Play audio on that PC too</div><div class="small muted">Its speakers keep playing while you stream it</div></div>
+        <div class="mono label sec" data-i18n="sAudio">02 / AUDIO</div>
+        <div class="row"><div><div data-i18n="audio">Audio</div><div class="small muted" data-i18n="audioDesc">Surround needs speakers or a headset that support it</div></div>
+          <div class="seg" data-adv="adv_audio"><button data-v="" data-i18n="stereo">Stereo</button><button data-v="5.1">5.1</button><button data-v="7.1">7.1</button></div></div>
+        <div class="row line"><div><div id="l_ah" data-i18n="audioHost">Play audio on that PC too</div><div class="small muted" data-i18n="audioHostDesc">Its speakers keep playing while you stream it</div></div>
           <button class="switch" id="adv_audio_host" role="switch" aria-checked="false" aria-labelledby="l_ah"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">03 / SMOOTHNESS</div>
-        <div class="row"><div><div id="l_fp">Frame pacing</div><div class="small muted">Smoother motion, a little more delay</div></div>
+        <div class="mono label sec" data-i18n="sSmooth">03 / SMOOTHNESS</div>
+        <div class="row"><div><div id="l_fp" data-i18n="pacing">Frame pacing</div><div class="small muted" data-i18n="pacingDesc">Smoother motion, a little more delay</div></div>
           <button class="switch" id="adv_pacing" role="switch" aria-checked="false" aria-labelledby="l_fp"></button></div>
-        <div class="row line"><div><div id="l_vs">V-sync</div><div class="small muted">Stops tearing, a little more delay</div></div>
+        <div class="row line"><div><div id="l_vs" data-i18n="vsync">V-sync</div><div class="small muted" data-i18n="vsyncDesc">Stops tearing, a little more delay</div></div>
           <button class="switch" id="adv_vsync" role="switch" aria-checked="true" aria-labelledby="l_vs"></button></div>
       </div>
-      <button class="btn-line mono" id="advReset">RESET TO DEFAULTS</button>
+      <button class="btn-line mono" id="advReset" data-i18n="resetCaps">RESET TO DEFAULTS</button>
     </section>
   </main>
 </div>
@@ -257,6 +257,7 @@
 <div id="toasts" role="status" aria-live="polite"></div>
 
 <script>if (!window.__TAURI__) document.write('<script src="mock.js"><\/script>');</script>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
