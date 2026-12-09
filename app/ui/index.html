@@ -108,6 +108,18 @@
         </div>
         <p class="note mono" id="hostNote" hidden></p>
       </div>
+      <div class="card pad" id="macPerms" hidden>
+        <div class="row tight"><span class="mono label"><svg class="sm"><use href="#i-cmd"/></svg>BEFORE THIS MAC CAN BE STREAMED</span><span class="mono tag">MAC ONLY</span></div>
+        <ol class="steps">
+          <li class="perm"><span class="mono tick" id="permSun"></span><div class="grow"><div>Install Sunshine</div><div class="mono tiny">Run this in Terminal, then reopen Solinear: <span id="brewCmd">brew tap LizardByte/homebrew &amp;&amp; brew install sunshine</span></div></div>
+            <button class="btn-line" id="copyBrew">Copy command</button></li>
+          <li class="perm"><span class="mono tick" id="permScreen"></span><div class="grow"><div>Allow Screen Recording</div><div class="mono tiny">Needed to send your screen</div></div>
+            <button class="btn-line" id="allowScreen" hidden>Allow…</button></li>
+          <li class="perm"><span class="mono tick" id="permInput"></span><div class="grow"><div>Allow Accessibility</div><div class="mono tiny">Needed for remote clicks and keys (without it the pointer moves but nothing clicks or types)</div></div>
+            <button class="btn-line" id="allowInput" hidden>Allow…</button></li>
+        </ol>
+        <p class="mono tiny">Turn Solinear on in the page that opens, then reopen Solinear. Updates may ask again.</p>
+      </div>
       <div class="card pad">
         <div class="row">
           <div><h2 id="l_login">Start Solinear at login</h2><p class="muted small">Runs in the tray so your devices can reach this computer after a restart. Closing the window keeps it there; Quit is in the tray menu.</p></div>
@@ -121,22 +133,46 @@
         </div>
         <div id="guestList"></div>
         <p class="mono tiny" id="guestMacNote" hidden>A Mac can't limit a guest: every guest here has full control while they stream.</p>
-        <details class="howto"><summary class="mono tiny">HOW TO SHARE THIS COMPUTER</summary>
-          <ol class="small muted">
-            <li>Open Tailscale's machines page (button below) and sign in as you.</li>
-            <li>Find this computer in the list, open its menu and choose Share. Send the link to your friend.</li>
-            <li>They accept it with their own Tailscale account. Then add their login (usually their email) here.</li>
-          </ol>
-          <button class="btn-line" id="tsShare">Open Tailscale's machines page</button>
-        </details>
       </div>
-      <div class="card pad" id="macPerms" hidden>
-        <div class="row tight"><span class="mono label"><svg class="sm"><use href="#i-cmd"/></svg>macOS PERMISSIONS</span><span class="mono tag">MAC ONLY</span></div>
-        <div class="perm"><div class="grow"><div>Screen Recording</div><div class="mono tiny">Needed to send your screen</div></div>
-          <span class="mono tiny" id="permScreen"></span><button class="btn-line" id="allowScreen" hidden>Allow…</button></div>
-        <div class="perm"><div class="grow"><div>Accessibility</div><div class="mono tiny">Needed for remote clicks and keys (without it the pointer moves but nothing clicks or types)</div></div>
-          <span class="mono tiny" id="permInput"></span><button class="btn-line" id="allowInput" hidden>Allow…</button></div>
-        <p class="mono tiny">Turn Solinear on in the page that opens, then reopen Solinear. Updates may ask again.</p>
+      <div class="card pad">
+        <div class="mono label sec">PRIVACY</div>
+        <div class="row"><div><div id="l_pb">Black out this computer's screens while someone is connected</div><div class="small muted">Anyone sitting at this computer sees nothing while you stream it.</div></div>
+          <button class="switch" id="privacy_blackout" role="switch" aria-checked="false" aria-labelledby="l_pb"></button></div>
+        <div class="row line"><div><div id="l_pl">Lock when the stream ends</div><div class="small muted">Windows asks for the password again once you disconnect.</div></div>
+          <button class="switch" id="privacy_lock" role="switch" aria-checked="false" aria-labelledby="l_pl"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">NOTIFICATIONS</div>
+        <div class="row"><div><div id="l_nc">Show a notification when someone connects</div><div class="small muted">On this computer, when another device starts streaming it.</div></div>
+          <button class="switch" id="notify_connect" role="switch" aria-checked="true" aria-labelledby="l_nc"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">AI CONTROL</div>
+        <div class="row"><div><div id="l_ai">Let AI agents use this computer</div><div class="small muted">An AI agent (like Claude Code) on another device signed in to your account can see this screen and use its mouse and keyboard. Off unless you turn it on.</div></div>
+          <button class="switch" id="ai_control" role="switch" aria-checked="false" aria-labelledby="l_ai"></button></div>
+        <div class="row line"><div><div id="l_sh">Also let them run commands (as administrator on Windows)</div><div class="small muted">Command prompt / Terminal commands.</div></div>
+          <button class="switch" id="ai_shell" role="switch" aria-checked="false" aria-labelledby="l_sh"></button></div>
+        <div class="row line"><div><div id="l_ap">Ask my phone first</div><div class="small muted" id="approverNote">Commands and new AI sessions wait for Allow / Deny. You can answer here too. Only changeable on this computer.</div></div>
+          <button class="switch" id="approve_ask" role="switch" aria-checked="false" aria-labelledby="l_ap"></button></div>
+        <div class="row" id="approverRow" hidden><div class="small muted" id="approverName"></div><button class="btn-line" id="approverRemove">Remove phone</button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">AGENT MODE</div>
+        <div class="row"><div><div id="l_ag">Let my phone give this computer a task</div><div class="small muted">Send a task in plain words from your phone, and an AI agent already installed here (Claude Code, Codex, Gemini CLI) does it with this computer's screen and keyboard.</div>
+          <ul class="small muted bullets">
+            <li>Shows progress on your phone and asks there before risky steps.</li>
+            <li>Uses your own agent account; nothing goes through our servers.</li>
+            <li>Off unless you turn it on, and only this switch can change it.</li>
+          </ul>
+          <div class="small muted" id="agentsFound" style="margin-top:6px"></div></div>
+          <button class="switch" id="agent_mode" role="switch" aria-checked="false" aria-labelledby="l_ag"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">FILES</div>
+        <div class="row"><div class="grow"><div>Received files go to</div><div class="small muted">Files and folders your other devices send here. Clipboard text is shared both ways while you stream.</div>
+          <div class="linkrow" style="margin-top:8px"><input id="inbox" class="mono" readonly aria-label="Received files folder"><button class="btn-line" id="inboxBtn">Choose…</button></div></div></div>
+        <div class="row line"><div><div id="l_ol">Open links sent from my phone</div><div class="small muted">A link you share to this computer opens in the default browser. Off, it is only copied to the clipboard.</div></div>
+          <button class="switch" id="open_links" role="switch" aria-checked="false" aria-labelledby="l_ol"></button></div>
       </div>
     </section>
 
@@ -152,54 +188,14 @@
           <div class="seg" data-key="display_mode"><button data-v="borderless">Borderless</button><button data-v="fullscreen">Fullscreen</button><button data-v="windowed">Window</button></div></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">02 / PRIVACY ON THIS COMPUTER</div>
-        <div class="row"><div><div id="l_pb">Black out this computer's screens while someone is connected</div><div class="small muted">Anyone sitting at this computer sees nothing while you stream it.</div></div>
-          <button class="switch" id="privacy_blackout" role="switch" aria-checked="false" aria-labelledby="l_pb"></button></div>
-        <div class="row line"><div><div id="l_pl">Lock when the stream ends</div><div class="small muted">Windows asks for the password again once you disconnect.</div></div>
-          <button class="switch" id="privacy_lock" role="switch" aria-checked="false" aria-labelledby="l_pl"></button></div>
-      </div>
-      <div class="card pad">
-        <div class="mono label sec">03 / NOTIFICATIONS</div>
-        <div class="row"><div><div id="l_nc">Show a notification when someone connects</div><div class="small muted">On this computer, when another device starts streaming it.</div></div>
-          <button class="switch" id="notify_connect" role="switch" aria-checked="true" aria-labelledby="l_nc"></button></div>
-      </div>
-      <div class="card pad">
-        <div class="mono label sec">04 / INPUT</div>
+        <div class="mono label sec">02 / INPUT</div>
         <div class="row"><div><div id="l_mk">Match Mac / Windows keys</div><div class="small muted">On a Mac streaming Windows, Cmd works as Ctrl (Cmd+C copies). On Windows streaming a Mac, Ctrl works as Cmd.</div></div>
           <button class="switch" id="match_keys" role="switch" aria-checked="false" aria-labelledby="l_mk"></button></div>
         <div class="row line"><div><div id="l_rs">Reverse scroll</div><div class="small muted">Flip the scroll direction when this device controls another. Applies from the next connect; while streaming, use the toolbar's menu → Desktop → Reverse scroll.</div></div>
           <button class="switch" id="reverse_scroll" role="switch" aria-checked="false" aria-labelledby="l_rs"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">05 / AI CONTROL</div>
-        <div class="row"><div><div id="l_ai">Let AI agents use this computer</div><div class="small muted">An AI agent (like Claude Code) on another device signed in to your account can see this screen and use its mouse and keyboard. Off unless you turn it on.</div></div>
-          <button class="switch" id="ai_control" role="switch" aria-checked="false" aria-labelledby="l_ai"></button></div>
-        <div class="row line"><div><div id="l_sh">Also let them run commands (as administrator on Windows)</div><div class="small muted">Command prompt / Terminal commands.</div></div>
-          <button class="switch" id="ai_shell" role="switch" aria-checked="false" aria-labelledby="l_sh"></button></div>
-        <div class="row line"><div><div id="l_ap">Ask my phone first</div><div class="small muted" id="approverNote">Commands and new AI sessions wait for Allow / Deny. You can answer here too. Only changeable on this computer.</div></div>
-          <button class="switch" id="approve_ask" role="switch" aria-checked="false" aria-labelledby="l_ap"></button></div>
-        <div class="row" id="approverRow" hidden><div class="small muted" id="approverName"></div><button class="btn-line" id="approverRemove">Remove phone</button></div>
-      </div>
-      <div class="card pad">
-        <div class="mono label sec">05b / AGENT MODE</div>
-        <div class="row"><div><div id="l_ag">Let my phone give this computer a task</div><div class="small muted">Send a task in plain words from your phone, and an AI agent already installed here (Claude Code, Codex, Gemini CLI) does it with this computer's screen and keyboard.</div>
-          <ul class="small muted bullets">
-            <li>Shows progress on your phone and asks there before risky steps.</li>
-            <li>Uses your own agent account; nothing goes through our servers.</li>
-            <li>Off unless you turn it on, and only this switch can change it.</li>
-          </ul>
-          <div class="small muted" id="agentsFound" style="margin-top:6px"></div></div>
-          <button class="switch" id="agent_mode" role="switch" aria-checked="false" aria-labelledby="l_ag"></button></div>
-      </div>
-      <div class="card pad">
-        <div class="mono label sec">06 / FILES</div>
-        <div class="row"><div class="grow"><div>Received files go to</div><div class="small muted">Files and folders your other devices send here. Clipboard text is shared both ways while you stream.</div>
-          <div class="linkrow" style="margin-top:8px"><input id="inbox" class="mono" readonly aria-label="Received files folder"><button class="btn-line" id="inboxBtn">Choose…</button></div></div></div>
-        <div class="row line"><div><div id="l_ol">Open links sent from my phone</div><div class="small muted">A link you share to this computer opens in the default browser. Off, it is only copied to the clipboard.</div></div>
-          <button class="switch" id="open_links" role="switch" aria-checked="false" aria-labelledby="l_ol"></button></div>
-      </div>
-      <div class="card pad">
-        <div class="mono label sec">07 / SHORTCUTS</div>
+        <div class="mono label sec">03 / SHORTCUTS</div>
         <div class="keys mono">
           <p><b id="mod">Ctrl+Alt+Shift</b> plus</p>
           <p><kbd>X</kbd> fullscreen / window</p><p><kbd>M</kbd> gaming mode (mouse for 3D games)</p>
@@ -207,16 +203,18 @@
         </div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">08 / UPDATES</div>
+        <div class="mono label sec">04 / HELP</div>
         <div class="row"><div><div>Version</div><div class="small muted">Direct encrypted stream over your own Tailscale network. No Solinear servers.</div></div>
           <span class="mono" id="version"></span></div>
+        <div class="row line"><div><div>Something wrong?</div><div class="small muted">Copies a report about this connection (no keys or passwords) to paste to the developers.</div></div>
+          <button class="btn-line" id="copyDiag">Copy diagnostics</button></div>
       </div>
       <button class="card pad navrow" id="advancedBtn"><div><div class="mono label">ADVANCED</div><div class="small muted">Resolution, frame rate, bitrate, codec, HDR, audio</div></div><span class="mono">&rarr;</span></button>
     </section>
 
     <section class="page" id="page-advanced" hidden>
       <header class="head">
-        <div><div class="mono kicker">03 // MOONLIGHT</div><h1 class="dot">ADVANCED</h1></div>
+        <div><div class="mono kicker">03 // STREAMING</div><h1 class="dot">ADVANCED</h1></div>
         <button class="btn-line mono" id="advBack">&larr; SETTINGS</button>
       </header>
       <p class="muted small">Streaming settings. Auto lets Solinear pick for your screen and network; anything you set here overrides it.</p>
@@ -248,7 +246,6 @@
           <button class="switch" id="adv_vsync" role="switch" aria-checked="true" aria-labelledby="l_vs"></button></div>
       </div>
       <button class="btn-line mono" id="advReset">RESET TO DEFAULTS</button>
-      <button class="btn-line mono" id="copyDiag" title="Copies a report about this connection (no keys or passwords) to paste to the developers">COPY DIAGNOSTICS</button>
     </section>
   </main>
 </div>

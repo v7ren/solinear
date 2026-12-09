@@ -92,15 +92,19 @@ function renderThisPc() {
   const note = $("hostNote");
   note.hidden = false;
   if (!S.can_host) note.textContent = S.mac
-    ? "To stream this Mac, install Sunshine (brew tap LizardByte/homebrew && brew install sunshine) and reopen Solinear."
+    ? "To stream this Mac, install Sunshine first: step 1 below."
     : "Streaming from this PC isn't available yet.";
   else if (needPerms) note.textContent = "Allow Screen Recording and Accessibility below to turn this on.";
   else if (on && !S.mac) note.textContent = "Solinear runs as admin while this is on, so your input reaches games that run as admin.";
   else if (!on && !S.mac) note.textContent = "Turning this on asks Windows for admin: games that run as admin only take input from an admin app.";
   else note.hidden = true;
-  $("macPerms").hidden = !(S.mac && S.can_host);
-  for (const [k, txt, btn] of [["screen", "permScreen", "allowScreen"], ["input", "permInput", "allowInput"]]) {
-    $(txt).textContent = perms[k] === false ? "OFF" : "ON";
+  // numbered steps with live ticks, shown only while something is still off (focus/15 s refresh re-ticks them)
+  const tick = (ok) => (ok ? "✓" : "○");
+  $("macPerms").hidden = !(S.mac && (!S.can_host || perms.screen === false || perms.input === false));
+  $("permSun").textContent = "1 " + tick(S.can_host);
+  $("copyBrew").hidden = !!S.can_host;
+  for (const [k, txt, btn, n] of [["screen", "permScreen", "allowScreen", 2], ["input", "permInput", "allowInput", 3]]) {
+    $(txt).textContent = `${n} ${tick(perms[k] !== false)}`;
     $(btn).hidden = perms[k] !== false;
   }
   // hosting with a permission missing: say so once per run (the stream would be black, or clicks/keys ignored)
@@ -216,8 +220,9 @@ const hostMenu = (host) => {
   const items = [["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : []),
     ...(host.update === 1 && behind(host) ? [["update", "Update"]] : [])];
   const pop = h("div.menu", { hidden: true }, items.map(([act, label]) =>
-    Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })));
-  const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down" }, "⋮");
+    Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })),
+    host.this_device && Object.assign(h("button", { role: "menuitem" }, "Copy diagnostics"), { onclick: () => { pop.hidden = true; copyDiag(); } }));  // this app's report, so only on this PC's own row
+  const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down, copy diagnostics" }, "⋮");
   b.onclick = (e) => { e.stopPropagation(); const open = pop.hidden; closeMenus(); pop.hidden = !open; };
   return h("div.kebab-wrap", {}, b, pop);
 };
@@ -405,6 +410,9 @@ function paintSettings() {
 $("open_links").onclick = async () => {
   try { settings = await invoke("set_open_links", { enabled: !settings.open_links }); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
 };
+$("copyBrew").onclick = async () => {
+  try { await navigator.clipboard.writeText($("brewCmd").textContent); toast("Command copied"); } catch (e) { fail("Couldn't copy: " + e); }
+};
 $("allowScreen").onclick = () => invoke("allow", { kind: "screen" });
 $("allowInput").onclick = () => invoke("allow", { kind: "input" });
 $("inboxBtn").onclick = async () => {
@@ -575,8 +583,14 @@ $("guestAdd").onclick = () => {
       close(); paintGuests();
     } catch (e) { err.textContent = String(e); }
   } });
+  const share = Object.assign(h("button.btn-line", {}, "Open Tailscale's machines page"), { onclick: () => invoke("open_link", { url: "https://login.tailscale.com/admin/machines" }).catch(() => {}) });
   const back = h("div.modal", {}, h("div.dlg", { role: "dialog", "aria-label": "Add guest" },
     h("p", {}, h("b", {}, "Add guest")),
+    h("ol.small.muted", {},
+      h("li", {}, "Open Tailscale's machines page and sign in as you. Find this computer, open its menu, choose Share, and send the link to your friend."),
+      h("li", {}, "They accept it with their own Tailscale account."),
+      h("li", {}, "Then enter their login here (usually their email).")),
+    share,
     h("label.fld", {}, "Tailscale login", login), h("label.fld", {}, "Name (optional)", name),
     h("p.muted.tiny", {}, "They can always watch and control the screen" + (mac ? ". On a Mac they get full control." : ". Also allow:")),
     inputL, clipL, filesL,
@@ -588,7 +602,6 @@ $("guestAdd").onclick = () => {
   openDlg(back);
 };
 $("guestEnd").onclick = async () => { try { guestState = await invoke("guest_end"); paintGuests(); } catch (e) { fail("Couldn't disconnect them: " + e); } };
-$("tsShare").onclick = () => invoke("open_link", { url: "https://login.tailscale.com/admin/machines" }).catch(() => {});
 listen("guest-request", () => loadGuests());
 listen("guests-changed", () => loadGuests());
 listen("guest-stream", () => loadGuests());
