@@ -80,9 +80,21 @@ func forwardTCP(ln net.Listener, dial dialFunc, target string, allow allowFunc, 
 	}
 }
 
+// bigBuffers gives plain OS UDP sockets room for a video frame burst; Windows' defaults drop most of a keyframe. tsnet's gonet conns have no such setter and are skipped.
+func bigBuffers(c any) {
+	if s, ok := c.(interface {
+		SetReadBuffer(int) error
+		SetWriteBuffer(int) error
+	}); ok {
+		s.SetReadBuffer(4 << 20)
+		s.SetWriteBuffer(4 << 20)
+	}
+}
+
 // forwardUDP keeps one dialed socket per remote ip:port; replies go back to that remote.
 // A session dies after `idle` without a reply. Returns when pc is closed.
 func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc, onEvent eventFunc, idle time.Duration) {
+	bigBuffers(pc)
 	var mu sync.Mutex
 	sessions := map[string]net.Conn{}
 	defer func() {
@@ -114,6 +126,7 @@ func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc
 				onEvent.emit("dial_failed", remote, err)
 				continue
 			}
+			bigBuffers(c)
 			sessions[key] = c
 			go func() {
 				defer func() { mu.Lock(); delete(sessions, key); mu.Unlock(); c.Close() }()
