@@ -336,6 +336,9 @@ impl Server {
             sc(&["start", SERVICE]);
             return Ok(());
         }
+        if !MAC && service_state(SERVICE) == "4" {
+            return Ok(()); // as in start(): not ours to restart without admin
+        }
         let mut g = self.child.lock().unwrap();
         if let Some(mut c) = g.take() {
             let _ = c.kill();

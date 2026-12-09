@@ -164,15 +164,48 @@ fn lease(link: Arc<Link>, file: PathBuf) {
     });
 }
 
-/// The SolinearNet service, if it is running (a stale attach.json alone is not trusted).
-fn running_service() -> Option<Helper> {
-    let end = Instant::now() + Duration::from_secs(15);
+#[derive(Debug, PartialEq)]
+enum Next {
+    Attach,
+    Own,
+    Wait,
+}
+
+/// Registered means the service owns this PC's identity: our own helper would be a second node on the same key, and
+/// the two fight over every connection. Only a Windows user who may not read attach.json (not the one who turned it
+/// on, so with an identity of their own) gets their own helper then.
+fn next(state: &str, denied: bool) -> Next {
+    match state {
+        "" => Next::Own,
+        _ if denied => Next::Own,
+        "4" => Next::Attach,
+        _ => Next::Wait,
+    }
+}
+
+/// None: no service for us, start our own helper. Err: there is one but it doesn't answer.
+fn service_helper() -> Result<Option<Helper>, String> {
+    let file = crate::always::attach_file();
+    let end = Instant::now() + Duration::from_secs(30); // covers a boot-time start and a restart after a crash
     loop {
-        match crate::always::state().as_str() {
-            "4" => return Helper::attach(crate::always::attach_file()),
-            "2" if Instant::now() < end => std::thread::sleep(Duration::from_millis(500)), // starting
-            _ => return None,
+        let state = crate::always::state();
+        let denied = std::fs::File::open(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        match next(&state, denied) {
+            Next::Own => return Ok(None),
+            Next::Attach => {
+                if let Some(h) = Helper::attach(file.clone()) {
+                    return Ok(Some(h));
+                }
+            }
+            Next::Wait if state == "1" => {
+                crate::apollo::sc(&["start", crate::always::SERVICE]); // works when we are admin
+            }
+            Next::Wait => {}
         }
+        if Instant::now() > end {
+            return Err("Solinear's network service isn't answering. Restart the PC, or turn it off from an administrator prompt: solinear always-reachable off".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -202,9 +235,9 @@ impl Helper {
         Some(Helper { link, service: Some(file), proc: Mutex::new(None) })
     }
 
-    /// The service's helper when there is one, else our own child.
+    /// The service's helper when it is registered, else our own child.
     pub fn start(login_server: Option<&str>) -> Result<Helper, String> {
-        if let Some(h) = running_service() {
+        if let Some(h) = service_helper()? {
             return Ok(h);
         }
         let exe = helper_exe().ok_or("The network helper (solinear-net) is missing. Reinstall Solinear.")?;
@@ -367,6 +400,16 @@ mod tests {
         let f = std::env::temp_dir().join(format!("solinear-attach-{}.json", uuid::Uuid::new_v4()));
         std::fs::write(&f, json!({"control": control, "token": "t"}).to_string()).unwrap();
         f
+    }
+
+    #[test]
+    fn own_helper_only_without_a_service_of_ours() {
+        assert_eq!(next("", false), Next::Own);
+        assert_eq!(next("4", false), Next::Attach);
+        for stopped_or_changing in ["1", "2", "3"] {
+            assert_eq!(next(stopped_or_changing, false), Next::Wait); // never a second node on the same key
+        }
+        assert_eq!(next("4", true), Next::Own); // another Windows user
     }
 
     #[test]

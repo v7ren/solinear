@@ -122,6 +122,7 @@ fn enable() -> Result<(), String> {
     }
     let up = set_up(&identity, &sid);
     if up.is_err() {
+        let _ = stop(); // delete alone would leave a started node running
         sc(&["delete", SERVICE]);
         let _ = std::fs::remove_dir_all(root());
     }
@@ -143,6 +144,7 @@ fn set_up(identity: &Path, sid: &str) -> Result<(), String> {
     run("icacls", &lock_args(&path))?;
     let attach = root.join("attach");
     std::fs::create_dir(&attach).map_err(io)?;
+    std::fs::create_dir(root.join("state")).map_err(io)?; // also fails on one planted before the lock
     run("icacls", &share_args(&attach.to_string_lossy(), sid))?;
     copy_state(identity, &root.join("state")).map_err(io)?;
     sc(&["start", SERVICE]);
@@ -157,11 +159,7 @@ fn set_up(identity: &Path, sid: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn disable() -> Result<(), String> {
-    checks()?;
-    if !installed() {
-        return Err("Already off.".into());
-    }
+fn stop() -> Result<(), String> {
     sc(&["stop", SERVICE]);
     let end = Instant::now() + Duration::from_secs(20);
     while state() != "1" {
@@ -170,6 +168,15 @@ fn disable() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    Ok(())
+}
+
+fn disable() -> Result<(), String> {
+    checks()?;
+    if !installed() {
+        return Err("Already off.".into());
+    }
+    stop()?;
     // the service's identity is the newer one (key renewals, account switches)
     let identity = root().join("state");
     if identity.join("tailscaled.state").exists() {

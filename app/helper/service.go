@@ -14,6 +14,28 @@ import (
 	"solinear-net/node"
 )
 
+// cappedLog starts the file over when it is full: tsnet is chatty and a service runs for months.
+// The log package serialises writes.
+type cappedLog struct {
+	f      *os.File
+	n, max int
+}
+
+func (c *cappedLog) Write(p []byte) (int, error) {
+	if c.n+len(p) > c.max {
+		if err := c.f.Truncate(0); err != nil {
+			return 0, err
+		}
+		if _, err := c.f.Seek(0, 0); err != nil {
+			return 0, err
+		}
+		c.n = 0
+	}
+	n, err := c.f.Write(p)
+	c.n += n
+	return n, err
+}
+
 // startService brings the node up under dir and returns how to stop it.
 func startService(dir, hostname, loginServer string) (func(), error) {
 	state, attach := filepath.Join(dir, "state"), filepath.Join(dir, "attach")
@@ -23,7 +45,7 @@ func startService(dir, hostname, loginServer string) (func(), error) {
 		}
 	}
 	if f, err := os.Create(filepath.Join(state, "net.log")); err == nil {
-		log.SetOutput(f)
+		log.SetOutput(&cappedLog{f: f, max: 4 << 20})
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {

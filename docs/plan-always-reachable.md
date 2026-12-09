@@ -49,7 +49,10 @@ runs as SYSTEM and can type on the sign-in screen (existing behaviour of `Soline
 2. It holds `GET /attach` open. While it is open, the service sends agent requests to the app. When the app quits,
    crashes or the user signs out, the connection drops and the standby agent takes over. This also stops a later
    process that grabs port 57980 from receiving the owner's requests.
-3. No service, or no answer: spawn the helper as a child, exactly as today.
+3. No service registered: spawn the helper as a child, exactly as today. The same for another Windows user who
+   may not read `attach.json` (they have an identity of their own).
+   Registered but not answering: wait 30 s (starting it if the app is admin), then show an error. No child helper
+   then: it would be a second node on the same key.
 4. Service restarted (update, crash): the app re-reads `attach.json` and carries on.
 
 The stream ports stay open across the hand-over, so signing in from a phone does not drop that stream.
@@ -101,7 +104,8 @@ ACL arguments); `candle`/`light` compile of the WiX fragment.
 3. `sc.exe qc SolinearNet` shows account `NT SERVICE\SolinearNet`, `AUTO_START`; `sc.exe qc SolinearStream` shows
    `AUTO_START` (it exists only while hosting is on).
 4. `icacls C:\ProgramData\SolinearNet /T`: no `Users` or `Everyone`; your account only on `attach`.
-5. Open Solinear: still signed in, same device name and IP, no second `solinear-net.exe` in Task Manager. Stream once.
+5. Required before the restart test (the service learns whom to host for only when the app attaches).
+   Open Solinear: still signed in, same device name and IP, no second `solinear-net.exe` in Task Manager. Stream once.
 6. Restart the PC, **do not sign in**. From the phone: the PC is online; connect, see the sign-in screen, type the password.
 7. During that stream, sign in: the stream must not drop when Solinear starts.
 8. Sign out (not restart): still reachable. Quit Solinear from the tray: still reachable.
