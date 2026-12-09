@@ -197,13 +197,28 @@ pub fn peek(screen: &Screen) -> Result<Value, String> {
     use base64::Engine;
     let w = screen.w.clamp(1, 1280);
     let h = ((screen.h as u64 * w as u64) / screen.w.max(1) as u64).max(1) as u32;
-    let png = capture_png(screen, (0, 0, screen.w, screen.h), w, h)?;
-    let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
-    let mut rgb = vec![0; r.output_buffer_size().ok_or("bad picture")?];
-    let f = r.next_frame(&mut rgb).map_err(|e| e.to_string())?;
+    // a failed capture is a locked screen or secure desktop (Windows), or no Screen Recording permission (Mac)
+    let png = capture_png(screen, (0, 0, screen.w, screen.h), w, h).map_err(|e| format!("locked: {e}"))?;
+    let (jpg, w, h) = jpeg_of_png(png)?;
+    Ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(jpg), "mime": "image/jpeg", "width": w, "height": h}))
+}
+
+/// A PNG (RGB, RGBA, gray, palette or 16-bit; alpha dropped) as a quality-70 JPEG, with its size.
+fn jpeg_of_png(png: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(png));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().map_err(|e| e.to_string())?;
+    let mut px = vec![0; r.output_buffer_size().ok_or("bad picture")?];
+    let f = r.next_frame(&mut px).map_err(|e| e.to_string())?;
+    let ct = match f.color_type {
+        png::ColorType::Rgb => jpeg_encoder::ColorType::Rgb,
+        png::ColorType::Rgba => jpeg_encoder::ColorType::Rgba,
+        png::ColorType::Grayscale => jpeg_encoder::ColorType::Luma,
+        _ => return Err("unsupported picture format".into()),
+    };
     let mut jpg = vec![];
-    jpeg_encoder::Encoder::new(&mut jpg, 70).encode(&rgb[..f.buffer_size()], f.width as u16, f.height as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
-    Ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(jpg), "mime": "image/jpeg", "width": f.width, "height": f.height}))
+    jpeg_encoder::Encoder::new(&mut jpg, 70).encode(&px[..f.buffer_size()], f.width as u16, f.height as u16, ct).map_err(|e| e.to_string())?;
+    Ok((jpg, f.width, f.height))
 }
 
 /// A small picture of the screen for the phone's chat (Agent mode), at most 360 px wide: (base64 PNG, w, h).
@@ -807,6 +822,20 @@ pub(crate) fn post(e: &Ev) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peek_jpeg_from_rgba_rgb_and_gray_pngs() {
+        for (ct, n) in [(png::ColorType::Rgba, 4), (png::ColorType::Rgb, 3), (png::ColorType::Grayscale, 1)] {
+            let mut out = vec![];
+            let mut e = png::Encoder::new(&mut out, 8, 4);
+            e.set_color(ct);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header().unwrap().write_image_data(&vec![200; 8 * 4 * n]).unwrap();
+            let (jpg, w, h) = jpeg_of_png(out).unwrap();
+            assert_eq!((w, h), (8, 4));
+            assert_eq!(&jpg[..2], [0xFF, 0xD8]);
+        }
+    }
 
     fn scr(w: u32, h: u32, x: i32, y: i32) -> Screen {
         Screen { id: "s".into(), name: "s".into(), w, h, primary: true, x, y, hz: 0 }

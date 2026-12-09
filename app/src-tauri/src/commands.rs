@@ -267,6 +267,7 @@ impl Hooks for HostHooks {
         let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
         match control::peek(&control::target(out.as_deref())) {
             Ok(v) => (200, v),
+            Err(e) if e.starts_with("locked") => (409, json!({"error": "locked", "detail": e})),
             Err(e) => (500, json!({"error": e})),
         }
     }

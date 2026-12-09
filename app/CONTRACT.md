@@ -173,7 +173,7 @@ the phone puts the link on the clipboard with `/clip/set` first.
 `GET /peek` (owner only: guests get 403; not behind the AI-control switch) is the phone's "Peek": one still picture of
 the screen being streamed (else the main screen) without starting a stream. Answers `{image (base64 JPEG), mime:
 "image/jpeg", width, height}`, at most 1280 px wide, quality 70 (about 100 KB, under the helper's 1 MB relay limit);
-500 `{error}` if the capture fails. Nothing is stored. No privacy setting forbids it (blackout and lock only apply to
+409 `{error: "locked"}` if the capture fails (a locked screen or secure desktop; on a Mac, missing Screen Recording permission); 500 `{error}` otherwise. Nothing is stored. No privacy setting forbids it (blackout and lock only apply to
 streams).
 
 ## Stream presence, privacy, Waker heartbeat (presence.rs, privacy.rs)
