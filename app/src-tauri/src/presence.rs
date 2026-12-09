@@ -256,6 +256,7 @@ fn started(app: &App, login: &str, host: &str) {
     let text = connect_text(&client, &guest.as_ref().map_or(login.to_string(), |g| format!("guest {g}")), MAC);
     popup(app, &text);
     app.toast(&text);
+    crate::activity::log("stream_start", &client, &guest.as_ref().map_or("owner".into(), |g| format!("guest {g}")));
     if let Some(g) = &guest {
         app.emit("guest-stream", serde_json::json!({"login": g, "client": client})); // the End button
     }
@@ -297,6 +298,7 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
                 Edge::End => {
                     let lock = {
                         let mut s = app.presence.state.lock().unwrap();
+                        crate::activity::log("stream_end", s.client.as_deref().unwrap_or("A device"), &s.guest.as_ref().map_or("owner".into(), |g| format!("guest {g}")));
                         s.client = None;
                         s.guest = None;
                         std::mem::take(&mut s.lock)
