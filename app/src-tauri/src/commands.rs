@@ -16,7 +16,7 @@ use crate::store::{self, Cfg, MAC};
 use crate::quality;
 use serde_json::{json, Value};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
@@ -70,6 +70,9 @@ pub struct App {
     approvals: Arc<Approvals>,
     /// guests waiting to be let in, and who is admitted (guests.rs)
     gate: guests::Gate,
+    /// the waker's last `state` answer and when it was asked (hosts() only reads it; a background thread refreshes it)
+    waker_cache: Mutex<(Option<Instant>, std::collections::HashMap<String, (String, u64)>)>,
+    waker_busy: AtomicBool,
 }
 
 /// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
@@ -370,6 +373,8 @@ impl App {
             presence: Default::default(),
             approvals,
             gate: Default::default(),
+            waker_cache: Default::default(),
+            waker_busy: AtomicBool::new(false),
         })
     }
 
@@ -978,16 +983,34 @@ impl App {
         let mut asleep: Vec<Value> = all.iter().filter(|p| !p.shared && !found.iter().any(|h| h["ip"] == p.ip.as_str()))
             .filter_map(|p| saved.get(&p.ip).map(|s| json!({"name": s["name"], "os": s["os"], "ip": p.ip, "online": false, "wakeable": waker})))
             .collect();
-        // same as Android: a waker that answers `ping` with version 2+ also answers `state` (why each PC is off)
         if let (Some(w), false) = (waker_peer, asleep.is_empty()) {
-            let v2 = self.net.udp(&w.ip, 9, "ping").ok().and_then(|r| r.strip_prefix(WAKER)?.trim().parse::<u32>().ok()) >= Some(2);
-            let states = if v2 { waker_states(&self.net.udp(&w.ip, 9, "state").unwrap_or_default()) } else { Default::default() };
+            let states = self.waker_states_cached(&w.ip);
             for a in &mut asleep {
                 a["state_text"] = states.get(a["ip"].as_str().unwrap_or_default()).and_then(|(st, secs)| waker_line(st, *secs)).into();
             }
         }
         found.extend(asleep);
         Ok(Value::Array(found))
+    }
+
+    /// The waker's states as last heard; never waits on it. Older than 30 s: one background refresh (same as Android:
+    /// a waker answering `ping` with version 2+ also answers `state`).
+    fn waker_states_cached(self: &Arc<Self>, ip: &str) -> std::collections::HashMap<String, (String, u64)> {
+        let (at, states) = self.waker_cache.lock().unwrap().clone();
+        if at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) && !self.waker_busy.swap(true, Ordering::SeqCst) {
+            let (app, ip) = (self.clone(), ip.to_string());
+            std::thread::spawn(move || {
+                let v2 = app.net.udp(&ip, 9, "ping").ok().and_then(|r| r.strip_prefix(WAKER)?.trim().parse::<u32>().ok()) >= Some(2);
+                let fresh = if v2 { waker_states(&app.net.udp(&ip, 9, "state").unwrap_or_default()) } else { Default::default() };
+                let changed = fresh != app.waker_cache.lock().unwrap().1;
+                *app.waker_cache.lock().unwrap() = (Some(Instant::now()), fresh);
+                app.waker_busy.store(false, Ordering::SeqCst);
+                if changed {
+                    app.emit("hosts-changed", ()); // shortcut: the UI may not listen yet; it then picks the states up on its next refresh
+                }
+            });
+        }
+        states
     }
 
     /// Open the one page the guest how-to links to (never any other address).
@@ -1724,6 +1747,37 @@ fn waker_line(state: &str, secs: u64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    struct SlowUdp;
+    impl crate::agent::Whois for SlowUdp {
+        fn whois(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    impl crate::net::Net for SlowUdp {
+        fn status(&self) -> Result<crate::net::Status, String> { Err("x".into()) }
+        fn peers(&self) -> Result<Vec<crate::net::Peer>, String> { Err("x".into()) }
+        fn ping(&self, _: &str) -> Result<(bool, Option<f64>), String> { Err("x".into()) }
+        fn login_url(&self) -> Result<String, String> { Err("x".into()) }
+        fn logout(&self) -> Result<(), String> { Err("x".into()) }
+        fn agent(&self, _: &str, _: &str, _: &str, _: Option<serde_json::Value>, _: std::time::Duration) -> Result<(u16, serde_json::Value), String> { Err("x".into()) }
+        fn agent_bind(&self, a: &str) -> String { a.into() }
+        fn host(&self, _: bool, _: &str, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+        fn connect(&self, ip: &str) -> Result<String, String> { Ok(ip.into()) }
+        fn udp(&self, _: &str, _: u16, _: &str) -> Result<String, String> {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            Err("slow".into())
+        }
+    }
+
+    #[test]
+    fn waker_states_never_block_hosts() {
+        let app = App::new(Arc::new(SlowUdp));
+        let t = Instant::now();
+        assert!(app.waker_states_cached("100.1.1.9").is_empty());
+        assert!(app.waker_states_cached("100.1.1.9").is_empty()); // single-flight: the second call doesn't wait either
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     #[test]
     fn waker_state_wording() {
         let m = super::waker_states("100.1.1.1 sleep 7300 arp=0
