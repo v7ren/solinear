@@ -514,6 +514,7 @@ async function loadAdvanced() {
 listen("toast", (e) => toast(e.payload, /^(Couldn't|Stream error|Update failed|Start at login:)|tried to connect/.test(e.payload)));
 listen("state-changed", () => { hostSig = ""; refresh(); });
 listen("session-changed", () => loadHosts(true).then(paintStrip));
+listen("hosts-changed", () => loadHosts(true));
 listen("play-stage", (e) => {
   const ui = hostUi.get(e.payload.ip);
   if (ui?.busy && e.payload.run === ui.run) { ui.stage = e.payload.text; ui.repaint?.(); }  // not a cancelled attempt's
