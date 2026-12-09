@@ -259,6 +259,13 @@ impl Hooks for HostHooks {
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
     }
+    fn peek(&self) -> (u16, Value) {
+        let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
+        match control::peek(&control::target(out.as_deref())) {
+            Ok(v) => (200, v),
+            Err(e) => (500, json!({"error": e})),
+        }
+    }
     fn share(&self, op: &str, body: &Value) -> (u16, Value) {
         match op {
             "clip/get" => {

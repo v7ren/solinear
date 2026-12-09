@@ -192,6 +192,20 @@ fn shot(screen: &Screen, region: (i32, i32, u32, u32), w: u32, h: u32) -> Result
               "scale": (region.2 as f64 / w as f64 * 1000.0).round() / 1000.0}))
 }
 
+/// `GET /peek`: the screen as a JPEG (quality 70) at most 1280 px wide, base64 in JSON. Not AI control: see agent.rs.
+pub fn peek(screen: &Screen) -> Result<Value, String> {
+    use base64::Engine;
+    let w = screen.w.clamp(1, 1280);
+    let h = ((screen.h as u64 * w as u64) / screen.w.max(1) as u64).max(1) as u32;
+    let png = capture_png(screen, (0, 0, screen.w, screen.h), w, h)?;
+    let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
+    let mut rgb = vec![0; r.output_buffer_size().ok_or("bad picture")?];
+    let f = r.next_frame(&mut rgb).map_err(|e| e.to_string())?;
+    let mut jpg = vec![];
+    jpeg_encoder::Encoder::new(&mut jpg, 70).encode(&rgb[..f.buffer_size()], f.width as u16, f.height as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+    Ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(jpg), "mime": "image/jpeg", "width": f.width, "height": f.height}))
+}
+
 /// A small picture of the screen for the phone's chat (Agent mode), at most 360 px wide: (base64 PNG, w, h).
 pub fn thumb(screen: &Screen) -> Option<(String, u32, u32)> {
     use base64::Engine;

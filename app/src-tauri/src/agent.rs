@@ -63,6 +63,11 @@ pub trait Hooks: Send + Sync {
         err(404, "not found")
     }
 
+    /// `GET /peek` (owner only, not behind the AI switch): a small JPEG of the screen as `{image (base64), mime, width, height}`.
+    fn peek(&self) -> (u16, Value) {
+        err(404, "not found")
+    }
+
     /// The listed, unexpired guest with this login; None for everyone else.
     fn guest(&self, _login: &str) -> Option<Guest> {
         None
@@ -167,9 +172,10 @@ impl Agent {
         let ai = path.strip_prefix("/ai/").filter(|op| AI_OPS.contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
         let wait = method == "GET" && path == "/approve/wait";
+        let peek = method == "GET" && path == "/peek";
         let approve = path.strip_prefix("/approve/").filter(|op| APPROVE.contains(op));
-        let other = ai.is_none() && agent_op.is_none() && share.is_none() && approve.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path);
-        if !wait && ((method != "POST" && agent_op.is_none()) || (agent_op.is_none() && query != "") || other) {
+        let other = ai.is_none() && agent_op.is_none() && share.is_none() && approve.is_none() && !peek && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path);
+        if !wait && !peek && ((method != "POST" && agent_op.is_none()) || (agent_op.is_none() && query != "") || other) {
             return err(404, "not found");
         }
         let owner = !self.owner.is_empty() && login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner));
@@ -179,6 +185,9 @@ impl Agent {
         }
         if guest.as_ref().is_some_and(|g| !guests::allowed(path, g)) {
             return err(403, "Guests can't do that on this computer.");
+        }
+        if peek {
+            return self.hooks.peek();
         }
         if wait {
             // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
@@ -441,6 +450,10 @@ mod tests {
         fn input(&self, body: &Value) -> (u16, Value) {
             self.log.lock().unwrap().push(format!("input:{}", body["events"].as_array().map_or(0, |a| a.len())));
             (200, json!({"ok": true}))
+        }
+        fn peek(&self) -> (u16, Value) {
+            self.log.lock().unwrap().push("peek".into());
+            (200, json!({"image": "", "mime": "image/jpeg"}))
         }
         fn share(&self, op: &str, _body: &Value) -> (u16, Value) {
             self.log.lock().unwrap().push(format!("share:{op}"));
@@ -707,6 +720,18 @@ mod tests {
         t.who(Some("stranger@gmail.com"));
         assert_eq!(t.post("/input", json!({"events": []})).0, 403);
         assert_eq!(t.log(), ["input:2"]);
+    }
+
+    #[test]
+    fn peek_owner_only_and_not_behind_the_ai_switch() {
+        let t = T::new();
+        assert_eq!(t.get("/peek").0, 200); // ai switch is off
+        assert_eq!(t.post("/peek", json!({})).0, 404);
+        guest_of(&t, true, true); // a guest with every permission
+        assert_eq!(t.get("/peek").0, 403);
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.get("/peek").0, 403);
+        assert_eq!(t.log(), ["peek"]);
     }
 
     #[test]
