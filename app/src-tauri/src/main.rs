@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod acp;
+mod activity;
 mod admin;
 mod agent;
+mod always;
 mod approve;
 mod apollo;
 mod autostart;
@@ -47,6 +49,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("sign") {
         std::process::exit(updater::sign_cli(&std::env::args().skip(2).collect::<Vec<_>>())); // release signing, no app
+    }
+    if std::env::args().nth(1).as_deref() == Some("always-reachable") {
+        std::process::exit(always::cli(&std::env::args().skip(2).collect::<Vec<_>>())); // register the network service, no app
     }
     if instance::ask_running_to_show() {
         return; // already running (maybe elevated, in the tray): it shows its window, no second UAC prompt
@@ -95,8 +100,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, sign_in, switch_account, set_hosting, hosts, wake, host_action, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
-            update_check, update_install, update_progress, set_ai, set_agent_mode, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, guest_add, guest_remove, guest_answer, guest_end, choose_inbox, send_files, pick_and_send, allow, diagnostics
+            state, sign_in, switch_account, set_hosting, hosts, wake, host_action, agent_call, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
+            update_check, update_install, update_progress, set_ai, set_agent_mode, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, activity, guest_add, guest_remove, guest_answer, guest_end, choose_inbox, set_open_links, send_files, pick_and_send, allow, diagnostics
         ])
         .build(context())
         .expect("failed to build Solinear")

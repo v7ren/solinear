@@ -7,7 +7,7 @@
 # Needs Rust, Go, node (npx), the staged bin\ folders (stage-windows.ps1), and `gh` signed in for -Publish.
 param([Parameter(Mandatory)][string]$Key, [int]$Build = 0, [switch]$Publish, [string]$Notes = '')
 $ErrorActionPreference = 'Stop'
-$repo = 'v7ren/potato-remote-desktop-wrapper'
+$repo = 'v7ren/solinear'
 $tag = 'windows-build'
 if (-not (Test-Path $Key)) { throw "no update key at $Key" }
 

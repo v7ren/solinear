@@ -58,8 +58,18 @@ pub trait Hooks: Send + Sync {
     /// An AI request is waiting for an answer ("Ask my phone first"): tell the person at this PC.
     fn asked(&self, _summary: &str) {}
 
-    /// Clipboard and files between the owner's devices: `op` is "clip/get", "clip/set" or "file/put".
+    /// Clipboard, files and links between the owner's devices: `op` is "clip/get", "clip/set", "file/put" or "open".
     fn share(&self, _op: &str, _body: &Value) -> (u16, Value) {
+        err(404, "not found")
+    }
+
+    /// `GET /peek` (owner only, not behind the AI switch): a small JPEG of the screen as `{image (base64), mime, width, height}`.
+    fn peek(&self, _device: &str) -> (u16, Value) {
+        err(404, "not found")
+    }
+
+    /// `GET /activity?since=<unix ms>&limit=<n>` (owner only): this PC's activity log entries newer than `since`, newest first.
+    fn activity(&self, _since: u64, _limit: usize) -> (u16, Value) {
         err(404, "not found")
     }
 
@@ -84,7 +94,8 @@ pub trait Hooks: Send + Sync {
 /// Requests are small, but an `act` batch with typed text can pass 4 KB.
 pub const MAX_BODY: usize = 16 << 10;
 pub const AGENT_OPS: [&str; 5] = ["start", "events", "reply", "permission", "cancel"];
-const SHARE: [&str; 3] = ["clip/get", "clip/set", "file/put"];
+// "open" is a link from the phone: guests::allowed refuses it, so only the owner's devices
+const SHARE: [&str; 4] = ["clip/get", "clip/set", "file/put", "open"];
 
 /// How much of a request's body is read: file chunks and clipboard text are bigger (still read before the
 /// caller is checked, so only on those paths).
@@ -166,9 +177,11 @@ impl Agent {
         let ai = path.strip_prefix("/ai/").filter(|op| AI_OPS.contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
         let wait = method == "GET" && path == "/approve/wait";
+        let peek = method == "GET" && path == "/peek";
+        let activity = method == "GET" && path == "/activity";
         let approve = path.strip_prefix("/approve/").filter(|op| APPROVE.contains(op));
-        let other = ai.is_none() && agent_op.is_none() && share.is_none() && approve.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path);
-        if !wait && ((method != "POST" && agent_op.is_none()) || (agent_op.is_none() && query != "") || other) {
+        let other = ai.is_none() && agent_op.is_none() && share.is_none() && approve.is_none() && !peek && !activity && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path);
+        if !wait && !peek && !activity && ((method != "POST" && agent_op.is_none()) || (agent_op.is_none() && query != "") || other) {
             return err(404, "not found");
         }
         let owner = !self.owner.is_empty() && login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner));
@@ -178,6 +191,13 @@ impl Agent {
         }
         if guest.as_ref().is_some_and(|g| !guests::allowed(path, g)) {
             return err(403, "Guests can't do that on this computer.");
+        }
+        if peek {
+            return self.hooks.peek(device.unwrap_or("another device"));
+        }
+        if activity {
+            let q = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).and_then(|v| v.parse::<u64>().ok());
+            return self.hooks.activity(q("since").unwrap_or(0), q("limit").unwrap_or(50).min(500) as usize);
         }
         if wait {
             // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
@@ -440,6 +460,14 @@ mod tests {
         fn input(&self, body: &Value) -> (u16, Value) {
             self.log.lock().unwrap().push(format!("input:{}", body["events"].as_array().map_or(0, |a| a.len())));
             (200, json!({"ok": true}))
+        }
+        fn peek(&self, device: &str) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("peek:{device}"));
+            (200, json!({"image": "", "mime": "image/jpeg"}))
+        }
+        fn activity(&self, since: u64, limit: usize) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("activity:{since}:{limit}"));
+            (200, json!([{"t": 5, "kind": "peek", "who": "Pixel", "detail": ""}]))
         }
         fn share(&self, op: &str, _body: &Value) -> (u16, Value) {
             self.log.lock().unwrap().push(format!("share:{op}"));
@@ -709,6 +737,30 @@ mod tests {
     }
 
     #[test]
+    fn peek_owner_only_and_not_behind_the_ai_switch() {
+        let t = T::new();
+        assert_eq!(t.get("/peek").0, 200); // ai switch is off
+        assert_eq!(t.post("/peek", json!({})).0, 404);
+        guest_of(&t, true, true); // a guest with every permission
+        assert_eq!(t.get("/peek").0, 403);
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.get("/peek").0, 403);
+        assert_eq!(t.log(), ["peek:another device"]);
+    }
+
+    #[test]
+    fn activity_owner_only() {
+        let t = T::new();
+        assert_eq!(t.get("/activity?since=42&limit=9999").0, 200);
+        assert_eq!(t.post("/activity", json!({})).0, 404);
+        guest_of(&t, true, true);
+        assert_eq!(t.get("/activity?since=0").0, 403);
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.get("/activity").0, 403);
+        assert_eq!(t.log(), ["activity:42:500"]);
+    }
+
+    #[test]
     fn clipboard_and_files_only_for_the_owner() {
         let t = T::new();
         assert_eq!(t.post("/clip/get", json!({})).0, 200);
@@ -727,7 +779,8 @@ mod tests {
     }
 
     /// Every path an owner can use, as (path, body).
-    const EVERYTHING: [(&str, &str); 14] = [
+    const EVERYTHING: [(&str, &str); 15] = [
+        ("/open", r#"{"url":"https://example.com"}"#),
         ("/action", r#"{"action":"lock"}"#), ("/action", r#"{"action":"shutdown"}"#), ("/action", r#"{"action":"update"}"#),
         ("/keys", r#"{"client_os":"mac"}"#), ("/screen", r#"{"id":"\\\\.\\DISPLAY2"}"#), ("/input", r#"{"events":[]}"#),
         ("/ai/screenshot", "{}"), ("/ai/act", r#"{"actions":[]}"#), ("/ai/run", r#"{"command":"x"}"#), ("/ai/job/start", r#"{"command":"x"}"#),

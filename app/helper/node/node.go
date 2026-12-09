@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,10 +29,11 @@ import (
 
 // Same ports on both ends: Moonlight takes them from what the host announces.
 var (
-	tcpPorts  = []int{57984, 57989, 57990, 58010}
-	udpPorts  = []int{57998, 57999, 58000, 58002}
-	agentPort = 57980
-	webPort   = 57990 // the streaming server's settings page: owner only
+	tcpPorts   = []int{57984, 57989, 57990, 58010}
+	udpPorts   = []int{57998, 57999, 58000, 58002}
+	agentPort  = 57980
+	webPort    = 57990 // the streaming server's settings page: owner only
+	streamPort = 57989
 )
 
 type (
@@ -288,6 +290,13 @@ type app struct {
 
 	pol policy
 
+	// service mode (standby.go): persist is the state dir ("" = a child of the app), hostOwner guarded by mu
+	persist   string
+	hostOwner string
+	pmu       sync.Mutex // guards proxy, leases
+	proxy     http.Handler
+	leases    int
+
 	evMu   sync.Mutex
 	events []event
 	evLast map[string]int64 // "ip|port|kind" -> last recorded, for the 30 s dedup
@@ -426,22 +435,51 @@ func plainDial(ctx context.Context, network, addr string) (net.Conn, error) {
 }
 
 func (a *app) setHost(enabled bool, owner, agent, secret string) error {
+	var proxy http.Handler
+	if enabled {
+		target, err := url.Parse("http://" + agent)
+		if owner == "" || agent == "" {
+			err = errors.New("owner and agent are required")
+		}
+		if err != nil { // a bad request still ends the old hosting
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.setProxy(nil)
+			a.closeHost()
+			return err
+		}
+		proxy = agentProxy(target, secret, func(r *http.Request) (string, string) { return a.whoOf(r.RemoteAddr) })
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.setProxy(proxy)
+	if a.persist != "" {
+		if s, ok := a.loadSaved(); ok && (!enabled || !strings.EqualFold(s.Owner, owner)) {
+			if err := os.Remove(a.savedPath()); err != nil {
+				return err // never claim hosting is off while a restart would turn it back on
+			}
+		}
+		// the app took over from standby: keep the ports, or a stream started at the sign-in screen would drop
+		if enabled && a.host != nil && strings.EqualFold(a.hostOwner, owner) {
+			return nil
+		}
+	}
+	a.closeHost()
+	if !enabled {
+		return nil
+	}
+	return a.listen(owner)
+}
+
+// closeHost and listen need a.mu.
+func (a *app) closeHost() {
 	if a.host != nil {
 		a.host.close()
 		a.host = nil
 	}
-	if !enabled {
-		return nil
-	}
-	if owner == "" || agent == "" {
-		return errors.New("owner and agent are required")
-	}
-	target, err := url.Parse("http://" + agent)
-	if err != nil {
-		return err
-	}
+}
+
+func (a *app) listen(owner string) error {
 	ip4, _ := a.srv.TailscaleIPs()
 	if !ip4.IsValid() {
 		return errors.New("not connected to the tailnet yet")
@@ -475,10 +513,10 @@ func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 	if err != nil {
 		return fail(err)
 	}
-	hs := &http.Server{Handler: a.agentGate(agentProxy(target, secret, func(r *http.Request) (string, string) { return a.whoOf(r.RemoteAddr) }))}
+	hs := &http.Server{Handler: a.agentGate(http.HandlerFunc(a.serveAgent))}
 	g.add(hs) // closes ln too
 	go hs.Serve(ln)
-	a.host = g
+	a.host, a.hostOwner = g, owner
 	return nil
 }
 
@@ -678,6 +716,23 @@ func (a *app) routes() http.Handler {
 			writeJSON(w, 200, map[string]any{"ok": true})
 		}
 	})
+	if a.persist != "" {
+		mux.HandleFunc("GET /attach", a.attach)
+		// what the standby agent says about this PC; sent by the app after POST /host
+		mux.HandleFunc("POST /standby", func(w http.ResponseWriter, r *http.Request) {
+			var b struct{ Info map[string]any }
+			if !decode(w, r, &b) {
+				return
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.host == nil {
+				writeJSON(w, 409, map[string]any{"error": "not hosting"})
+				return
+			}
+			reply(w, map[string]any{"ok": true}, a.save(saved{a.hostOwner, b.Info}))
+		})
+	}
 	mux.HandleFunc("POST /connect", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ IP string }
 		if decode(w, r, &b) {
@@ -771,6 +826,7 @@ type Options struct {
 	State, Hostname, Control, Token, LoginServer string
 	Port                                         int
 	Logf                                         func(format string, args ...any)
+	Persist                                      bool // service mode: remember hosting across restarts (standby.go)
 }
 
 // Node is a running tailnet node with its control API listening on Addr.
@@ -778,6 +834,7 @@ type Node struct {
 	Addr net.Addr
 	a    *app
 	ln   net.Listener
+	done chan struct{}
 }
 
 // Start brings up the tailnet node and serves the control API (Bearer Token) on Control.
@@ -802,14 +859,30 @@ func Start(o Options) (*Node, error) {
 	hc := srv.HTTPClient()
 	hc.Transport.(*http.Transport).MaxIdleConnsPerHost = 8 // see keepAliveTransport
 	a := &app{srv: srv, lc: lc, hc: hc, whoisCache: map[string]whoisEntry{}}
+	n := &Node{Addr: ln.Addr(), a: a, ln: ln, done: make(chan struct{})}
+	if o.Persist {
+		a.persist = o.State
+		go func() {
+			for !a.restore() {
+				select {
+				case <-n.done:
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}()
+	}
 	go http.Serve(ln, requireToken(o.Token, a.routes()))
-	return &Node{Addr: ln.Addr(), a: a, ln: ln}, nil
+	return n, nil
 }
 
 // Close stops hosting, forwarding, the control API and the node.
 func (n *Node) Close() {
+	close(n.done)
 	n.ln.Close()
-	n.a.setHost(false, "", "", "")
+	n.a.mu.Lock()
+	n.a.closeHost() // not setHost(false): a stopping service must host again next boot
+	n.a.mu.Unlock()
 	n.a.disconnect()
 	n.a.srv.Close()
 }

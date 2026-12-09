@@ -37,6 +37,7 @@ app/
 | `choose_inbox` | - | settings (`inbox`: where received files go; a folder picker) |
 | `send_files` | `{ip, name, paths: [str]}` | `{ok, files}`; sends in the background (`transfer` events `{ip, done, total}`, toasts) |
 | `pick_and_send` | `{ip, name, folder: bool}` | the OS picker, then send_files (`{ok: false}` if cancelled) |
+| `activity` | - | this PC's last 50 activity entries `[{t, kind, who, detail}]`, newest first |
 | `play` | `{ip, name, screen: str|null}` | `{ok, error: str|null}` |
 
 Events Rust -> UI: `toast` (string), `state-changed` (no payload: call `state` again).
@@ -92,6 +93,12 @@ any Tailscale the user runs. Go module, one file `main.go` (+ `main_test.go`); b
 Flags: `--state <dir>` (required, tsnet state), `--token <secret>` (required), `--hostname <name>`,
 `--control 127.0.0.1:<port>` (local API; `:0` picks one and logs it to stderr), `--login-server <url>` (Headscale),
 `--port 41643` (tsnet UDP port). Logs to stderr. Exits when stdin closes (spawn it with a piped stdin and drop the pipe on exit).
+
+Service mode, `--service <dir>` (Windows, `docs/plan-always-reachable.md`): state in `<dir>\state`, control port and
+a fresh token in `<dir>\attach\attach.json` (`{control, token}`), hosting remembered across restarts. Two extra
+requests: `GET /attach` (never ends; while open, tailnet agent requests go to the app, else a standby agent answers)
+and `POST /standby {info}` (the standby agent's `/info`; 409 when not hosting). Run from a console it exits when
+stdin closes.
 
 Every control request needs `Authorization: Bearer <token>`, else 401. Errors: `{"error": str}` with 4xx/5xx.
 
@@ -159,6 +166,23 @@ Every host agent also answers its owner's other devices on `POST /clip/get` (`{t
 batch adds `from` and `batch_done`). `/info` says `"share": 1`. Files land in the receiver's Settings → Files
 folder, under the sender's relative path, never outside it and never over an existing file (files.rs). While
 streaming, the client keeps both clipboards' text the same (commands.rs: clip_loop).
+
+`POST /open` (`{url}`, owner only, never a guest) is the phone's "Send to my PC" for a link: an http(s) address,
+opened in the default browser only if "Open links sent from my phone" is on (default off). Answers `{opened: bool}`;
+the phone puts the link on the clipboard with `/clip/set` first.
+
+`GET /peek` (owner only: guests get 403; not behind the AI-control switch) is the phone's "Peek": one still picture of
+the screen being streamed (else the main screen) without starting a stream. Answers `{image (base64 JPEG), mime:
+"image/jpeg", width, height}`, at most 1280 px wide, quality 70 (about 100 KB, under the helper's 1 MB relay limit);
+409 `{error: "locked"}` if the capture fails (a locked screen or secure desktop; on a Mac, missing Screen Recording permission); 500 `{error}` otherwise. Nothing is stored. No privacy setting forbids it (blackout and lock only apply to
+streams).
+
+`GET /activity?since=<unix ms>&limit=<n>` (owner only: guests get 403) answers this PC's activity log (activity.rs) as a JSON
+array of `{t (unix ms), kind, who, detail}`, newest first, only entries with `t > since` (default 0), at most `limit` (default 50, max 500). Kinds:
+stream_start, stream_end (who = device, detail "owner" or "guest <login>"), guest_allow, guest_deny, guest_end,
+file, link (scheme and host only), peek, agent, ai (the op only, never the command; not screenshots or polling), wake. Kept in `activity.jsonl`
+in the app's data folder, at most 2000 lines (the oldest are dropped). The MCP tool `activity_since {host?, since?}`
+reads it; the Tauri command `activity` (no args) gives the UI the last 50, newest first.
 
 ## Stream presence, privacy, Waker heartbeat (presence.rs, privacy.rs)
 

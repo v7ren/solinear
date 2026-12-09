@@ -51,7 +51,7 @@ pub fn build(h: &AppHandle, app: Arc<App>, is_host: bool) -> tauri::Result<Switc
             "disconnect" => {
                 let app = app_for_menu.clone();
                 std::thread::spawn(move || {
-                    let _ = app.disconnect();
+                    let _ = app.disconnect(None);
                 });
             }
             "host" => {

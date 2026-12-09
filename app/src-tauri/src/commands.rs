@@ -16,7 +16,7 @@ use crate::store::{self, Cfg, MAC};
 use crate::quality;
 use serde_json::{json, Value};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
@@ -55,6 +55,10 @@ pub struct App {
     overlay: Mutex<Option<Child>>,
     ctl: OnceLock<(u16, String)>,
     next_id: AtomicU64,
+    /// bumped by Disconnect: a play() that started before it opens nothing
+    cancels: AtomicU64,
+    /// highest connect attempt the window cancelled: holds even if that Cancel runs before its play()
+    cancelled_run: AtomicU64,
     pub handle: OnceLock<tauri::AppHandle>,
     /// The tray menu's switches (tray.rs), kept in step with the window.
     pub tray: OnceLock<crate::tray::Switches>,
@@ -66,6 +70,9 @@ pub struct App {
     approvals: Arc<Approvals>,
     /// guests waiting to be let in, and who is admitted (guests.rs)
     gate: guests::Gate,
+    /// the waker's last `state` answer and when it was asked (hosts() only reads it; a background thread refreshes it)
+    waker_cache: Mutex<(Option<Instant>, std::collections::HashMap<String, (String, u64)>)>,
+    waker_busy: AtomicBool,
 }
 
 /// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
@@ -88,6 +95,24 @@ fn open_url(url: &str) {
     };
 }
 
+/// A link the phone may have this PC open: a plain web address, nothing the shell could read another way.
+fn web_link(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+}
+
+/// Open `url` in the default browser, as the signed-in user: we may be elevated, and the running Explorer isn't.
+// shortcut: relies on Explorer handing the URL to the browser; use the shell's COM ShellExecute if that fails
+fn open_as_user(url: &str) -> bool {
+    let mut c = Command::new(if MAC { "open" } else { "explorer.exe" });
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut c, format!("\"{url}\"")); // quoted, or "?a=b,c" opens a folder
+    #[cfg(not(windows))]
+    c.arg(url);
+    c.spawn().is_ok()
+}
+
 fn size_text((w, h): (u32, u32)) -> String {
     format!("{w}x{h}")
 }
@@ -95,6 +120,15 @@ fn size_text((w, h): (u32, u32)) -> String {
 fn parse_size(s: &str) -> Option<(u32, u32)> {
     let (w, h) = s.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// `/info` as the network service gives it while nobody is signed in: nothing that needs the app is offered.
+fn standby_info(mut v: Value) -> Value {
+    if let Some(m) = v.as_object_mut() {
+        // absent, as on an older host: clients already hide what isn't announced
+        m.retain(|k, _| !["ai_control", "share", "input", "sleep", "update", "approve", "agents"].contains(&k.as_str()));
+    }
+    v
 }
 
 /// What the host agent does on this PC, on the owner's request.
@@ -139,6 +173,7 @@ impl Hooks for HostHooks {
         let (code, v) = crate::acp::task::global().call(op, body, &crate::acp::detect(), mcp, peer);
         if op == "start" && code == 200 {
             let who = body["device"].as_str().filter(|d| !d.is_empty()).unwrap_or(peer);
+            crate::activity::log("agent", who, "started a task");
             self.app.toast(&format!("Now running a task for {who} (Settings → Agent mode)."));
             crate::presence::popup(&self.app, &format!("Now running a task for {who}"));
         }
@@ -166,6 +201,7 @@ impl Hooks for HostHooks {
             let (login, dev) = (g.login.clone(), device.to_string());
             let ok = self.app.gate.ask(&g.login, device, guests::ASK_WAIT, now, move |id| app.guest_request(id, &login, &dev));
             self.app.emit("guests-changed", ());
+            crate::activity::log(if ok { "guest_allow" } else { "guest_deny" }, &g.login, device);
             if !ok {
                 return false;
             }
@@ -228,6 +264,22 @@ impl Hooks for HostHooks {
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
     }
+    fn activity(&self, since: u64, limit: usize) -> (u16, Value) {
+        (200, crate::activity::recent(since, limit))
+    }
+    fn peek(&self, device: &str) -> (u16, Value) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        if notice_due(&mut LAST.lock().unwrap(), Instant::now()) {
+            crate::activity::log("peek", device, "");
+            crate::presence::popup(&self.app, &format!("{device} took a still picture of this screen"));
+        }
+        let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
+        match control::peek(&control::target(out.as_deref())) {
+            Ok(v) => (200, v),
+            Err(e) if e.starts_with("locked") => (409, json!({"error": "locked", "detail": e})),
+            Err(e) => (500, json!({"error": e})),
+        }
+    }
     fn share(&self, op: &str, body: &Value) -> (u16, Value) {
         match op {
             "clip/get" => {
@@ -238,6 +290,14 @@ impl Hooks for HostHooks {
                 Some(t) if t.len() <= clipboard::MAX => (200, json!({"ok": clipboard::set(t)})),
                 _ => (400, json!({"error": "bad text"})),
             },
+            "open" => match body["url"].as_str().filter(|u| web_link(u)) {
+                Some(u) => {
+                    let opened = self.app.cfg_bool("open_links", false) && open_as_user(u);
+                    crate::activity::log("link", "another device", &format!("{}{}", link_host(u), if opened { "" } else { " (not opened: setting off)" })); // scheme + host only: the rest may hold secrets
+                    (200, json!({"opened": opened}))
+                }
+                None => (400, json!({"error": "bad link"})),
+            },
             _ => {
                 let inbox = files::inbox(&self.app.cfg.lock().unwrap());
                 match self.app.receiver.put(&inbox, body) {
@@ -247,6 +307,7 @@ impl Hooks for HostHooks {
                             let what = if n == 1 { "a file".to_string() } else { format!("{n} files") };
                             self.app.toast(&format!("Received {what} from {from} → {}", inbox.display()));
                             crate::presence::popup(&self.app, &format!("Received {what} from {from}"));
+                            crate::activity::log("file", from, &what);
                         }
                         (200, v)
                     }
@@ -267,6 +328,9 @@ impl Hooks for HostHooks {
         self.app.toast(&format!("An AI agent asks to: {summary}. Allow or deny it on your phone or in Solinear's settings."));
     }
     fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
+        if !["screenshot", "zoom", "ui/tree", "ui/find", "job/poll"].contains(&op) {
+            crate::activity::log("ai", body["from"].as_str().unwrap_or("AI agent"), op); // never the command text
+        }
         {
             let mut seen = self.ai_noticed.lock().unwrap();
             if seen.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -276,6 +340,22 @@ impl Hooks for HostHooks {
         }
         self.app.ai_local(op, body)
     }
+}
+
+/// "https://host" of a link: no userinfo, port, path or query.
+fn link_host(u: &str) -> String {
+    let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    format!("{scheme}://{}", auth.rsplit('@').next().unwrap_or(""))
+}
+
+/// True at most once per 30 s (a Peek's refreshes shouldn't pop up each time).
+fn notice_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    let due = last.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30));
+    if due {
+        *last = Some(now);
+    }
+    due
 }
 
 impl App {
@@ -292,12 +372,16 @@ impl App {
             overlay: Mutex::new(None),
             ctl: OnceLock::new(),
             next_id: AtomicU64::new(1),
+            cancels: AtomicU64::new(0),
+            cancelled_run: AtomicU64::new(0),
             handle: OnceLock::new(),
             tray: OnceLock::new(),
             receiver: files::Receiver::default(),
             presence: Default::default(),
             approvals,
             gate: Default::default(),
+            waker_cache: Default::default(),
+            waker_busy: AtomicBool::new(false),
         })
     }
 
@@ -321,6 +405,11 @@ impl App {
     }
 
     /// The pending requests, the guests and who streams now (for the host page).
+    /// The last 50 entries of this PC's activity log, newest first (This PC page).
+    pub fn activity(self: &Arc<Self>) -> R {
+        Ok(crate::activity::recent(0, 50))
+    }
+
     pub fn guests(self: &Arc<Self>) -> R {
         let (list, now) = (guests::list(&self.cfg.lock().unwrap()), guests::now());
         let streaming = self.presence.guest();
@@ -393,6 +482,7 @@ impl App {
         if let Some((login, _)) = self.presence.guest() {
             self.gate.forget(&login);
             self.push_guests();
+            crate::activity::log("guest_end", &login, "ended by the owner");
             self.end_guests(Some(login), false);
         }
         self.guests()
@@ -457,7 +547,11 @@ impl App {
         if let Some(mut o) = self.overlay.lock().unwrap().take() {
             let _ = o.kill();
         }
-        self.server.stop();
+        // "always reachable": the streaming service stays up for the sign-in screen
+        // (also while our own helper stands in for the network service: installed() rather than net.persistent())
+        if !(crate::always::installed() && apollo::service_mode()) {
+            self.server.stop();
+        }
         self.net.stop();
     }
 
@@ -618,6 +712,13 @@ impl App {
                 Ok(json!({"ok": true}))
             }
             "ai_hosts" => self.ai_hosts(),
+            "activity" => match (s("ip")?.as_str(), a["since"].as_u64().unwrap_or(0)) {
+                ("self", since) => Ok(crate::activity::recent(since, 500)),
+                (ip, since) => match self.net.agent("GET", ip, &format!("/activity?since={since}&limit=500"), None, Duration::from_secs(15))? {
+                    (200, v) => Ok(v),
+                    (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
+                },
+            },
             "ai_call" => self.ai_call(&s("ip")?, &s("op")?, &a["body"]),
             "approve_status" => self.approve_status(&s("ip")?, &s("id")?),
             _ => Err("unknown command".into()),
@@ -694,6 +795,17 @@ impl App {
     }
 
     // --- hosting ---
+    /// Tell the network service what `/info` should say while nobody is signed in. Called on presence.rs's heartbeat,
+    /// so renames and new screens get there, and so does a service that took over after hosting started.
+    pub fn refresh_standby(self: &Arc<Self>) {
+        if !self.net.persistent() {
+            return;
+        }
+        let Ok(Status { name: Some(name), .. }) = self.net.status() else { return };
+        let hooks = HostHooks { app: self.clone(), name, ai_noticed: Mutex::new(None) };
+        self.net.standby(&standby_info(hooks.info()));
+    }
+
     fn start_hosting(self: &Arc<Self>, me: &Status) -> Result<(), String> {
         let mut slot = self.agent.lock().unwrap();
         if slot.is_some() {
@@ -870,12 +982,49 @@ impl App {
             }
             w
         };
-        let waker = all.iter().any(|p| p.online && p.name.starts_with(WAKER));
-        let asleep: Vec<Value> = all.iter().filter(|p| !p.shared && !found.iter().any(|h| h["ip"] == p.ip.as_str()))
+        let waker_peer = all.iter().find(|p| p.online && p.name.starts_with(WAKER));
+        let waker = waker_peer.is_some();
+        let mut asleep: Vec<Value> = all.iter().filter(|p| !p.shared && !found.iter().any(|h| h["ip"] == p.ip.as_str()))
             .filter_map(|p| saved.get(&p.ip).map(|s| json!({"name": s["name"], "os": s["os"], "ip": p.ip, "online": false, "wakeable": waker})))
             .collect();
+        if let (Some(w), false) = (waker_peer, asleep.is_empty()) {
+            let states = self.waker_states_cached(&w.ip);
+            for a in &mut asleep {
+                a["state_text"] = states.get(a["ip"].as_str().unwrap_or_default()).and_then(|(st, secs)| waker_line(st, *secs)).into();
+            }
+        }
         found.extend(asleep);
         Ok(Value::Array(found))
+    }
+
+    /// The waker's states as last heard; never waits on it. Older than 30 s: one background refresh (same as Android:
+    /// a waker answering `ping` with version 2+ also answers `state`).
+    fn waker_states_cached(self: &Arc<Self>, ip: &str) -> std::collections::HashMap<String, (String, u64)> {
+        let (at, states) = self.waker_cache.lock().unwrap().clone();
+        if at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) && !self.waker_busy.swap(true, Ordering::SeqCst) {
+            let (app, ip) = (self.clone(), ip.to_string());
+            std::thread::spawn(move || {
+                struct Free(Arc<App>); // frees the single-flight flag even if this thread panics
+                impl Drop for Free {
+                    fn drop(&mut self) {
+                        self.0.waker_busy.store(false, Ordering::SeqCst);
+                    }
+                }
+                let _free = Free(app.clone());
+                let v2 = app.net.udp(&ip, 9, "ping").ok().and_then(|r| r.strip_prefix(WAKER)?.trim().parse::<u32>().ok()) >= Some(2);
+                let fresh = if v2 { waker_states(&app.net.udp(&ip, 9, "state").unwrap_or_default()) } else { Default::default() };
+                let text = |m: &std::collections::HashMap<String, (String, u64)>| -> std::collections::BTreeMap<String, Option<String>> {
+                    m.iter().map(|(ip, (st, secs))| (ip.clone(), waker_line(st, *secs))).collect()
+                };
+                let changed = text(&fresh) != text(&app.waker_cache.lock().unwrap().1); // the wording, not the ticking age
+                *app.waker_cache.lock().unwrap() = (Some(Instant::now()), fresh);
+                drop(_free);
+                if changed {
+                    app.emit("hosts-changed", ()); // shortcut: the UI may not listen yet; it then picks the states up on its next refresh
+                }
+            });
+        }
+        states
     }
 
     /// Open the one page the guest how-to links to (never any other address).
@@ -893,6 +1042,7 @@ impl App {
         let saved = self.cfg.lock().unwrap().get("wake").map(|w| w[&ip].clone()).unwrap_or_default();
         let macs: Vec<String> = saved["macs"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(String::from)).collect();
         let name = saved["name"].as_str().unwrap_or_default().to_string(); // shown on the waker's screen
+        crate::activity::log("wake", &name, &ip);
         if macs.is_empty() {
             return Err("Solinear doesn't know this PC's network card yet: connect to it once while it's on.".into());
         }
@@ -925,8 +1075,16 @@ impl App {
                   "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false), "agent_mode": b("agent_mode", false),
                   "agents": crate::acp::detect().iter().map(|a| a.label).collect::<Vec<_>>(),
                   "privacy_blackout": b("privacy_blackout", false), "privacy_lock": b("privacy_lock", false),
-                  "notify_connect": b("notify_connect", true),
+                  "notify_connect": b("notify_connect", true), "open_links": b("open_links", false),
                   "inbox": files::inbox(&c).to_string_lossy()}))
+    }
+
+    /// "Open links sent from my phone" (off unless turned on).
+    pub fn set_open_links(self: &Arc<Self>, enabled: bool) -> R {
+        self.save_cfg(|c| {
+            c.insert("open_links".into(), enabled.into());
+        });
+        self.settings()
     }
 
     /// Pick the folder files from other devices are saved to.
@@ -1119,10 +1277,18 @@ impl App {
         Ok(json!({"ok": false, "error": msg}))
     }
 
-    /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text}).
-    fn stage(&self, ip: &str, text: &str) {
+    fn cancelled() -> R {
+        Ok(json!({"ok": false, "cancelled": true, "error": "Cancelled."}))
+    }
+
+    fn cancelled_since(&self, cancels: u64, run: Option<u64>) -> bool {
+        self.cancels.load(Ordering::SeqCst) != cancels || run.is_some_and(|r| r <= self.cancelled_run.load(Ordering::SeqCst))
+    }
+
+    /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text, run}).
+    fn stage(&self, ip: &str, run: Option<u64>, text: &str) {
         crate::diag::note_stage(text);
-        self.emit("play-stage", json!({"ip": ip, "text": text}));
+        self.emit("play-stage", json!({"ip": ip, "text": text, "run": run}));
     }
 
     pub fn diagnostics(self: &Arc<Self>) -> R {
@@ -1133,9 +1299,9 @@ impl App {
         self.server.clone()
     }
 
-    pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>) -> R {
+    pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>, run: Option<u64>) -> R {
         crate::diag::begin();
-        let r = self.play_inner(ip, &name, screen);
+        let r = self.play_inner(ip, &name, screen, run);
         crate::diag::record(&name, &match &r {
             Ok(v) if v["ok"] == false => v["error"].as_str().unwrap_or("failed").to_string(),
             Ok(_) => "ok".into(),
@@ -1144,10 +1310,12 @@ impl App {
         r
     }
 
-    fn play_inner(self: &Arc<Self>, ip: String, name: &str, screen: Option<String>) -> R {
+    fn play_inner(self: &Arc<Self>, ip: String, name: &str, screen: Option<String>, run: Option<u64>) -> R {
         let net = &*self.net;
+        let cancels = self.cancels.load(Ordering::SeqCst);
+        let cancelled = || self.cancelled_since(cancels, run);
         let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
-        self.stage(&ip, "Checking the PC is hosting");
+        self.stage(&ip, run, "Checking the PC is hosting");
         // 15 s: a cold relayed path can take several seconds to its first answer
         let (code, body) = net.agent("GET", &ip, "/info", None, Duration::from_secs(15)).unwrap_or_else(|e| (0, json!({"error": e})));
         if let Some(e) = crate::diag::precheck(code, &body, name, shared) {
@@ -1156,7 +1324,7 @@ impl App {
         let screen = screen.filter(|_| !shared); // a guest can't make the host switch screens
         if shared {
             // before anything reaches the host's streaming server: its owner is asked, up to a minute
-            self.stage(&ip, "Waiting for the owner to let you in");
+            self.stage(&ip, run, "Waiting for the owner to let you in");
             match net.agent("POST", &ip, "/session", Some(json!({"client": moonlight::hostname()})), Duration::from_secs(75)) {
                 Ok((200, _)) => {}
                 Ok((404, _)) => return Self::fail("That PC's Solinear is too old for guests."),
@@ -1164,26 +1332,38 @@ impl App {
                 Err(e) => { crate::diag::note_detail(&e); return Self::fail("Couldn't reach that PC. Check that it's on and signed in to Tailscale, then try again."); }
             }
         }
-        self.stage(&ip, "Reaching the PC");
+        if cancelled() {
+            return Self::cancelled();
+        }
+        self.stage(&ip, run, "Reaching the PC");
         let addr = match net.connect(&ip) {
             Ok(a) => a,
             Err(e) => { crate::diag::note_detail(&e); return Self::fail("Couldn't reach that PC. Check that it's on and signed in to Tailscale, then try again."); }
         };
-        self.stage(&ip, "Waiting for the PC's streaming server");
+        self.stage(&ip, run, "Waiting for the PC's streaming server");
         if !moonlight::wait_for_server(&addr, Duration::from_secs(20)) {
             return Self::fail("That PC's streaming server isn't answering. Is Solinear open on it?");
         }
-        self.stage(&ip, "Checking this device is paired");
+        if cancelled() {
+            return Self::cancelled();
+        }
+        self.stage(&ip, run, "Checking this device is paired");
         if !moonlight::is_paired(&addr) {
-            self.stage(&ip, "Pairing with the PC");
+            if cancelled() {
+                return Self::cancelled();
+            }
+            self.stage(&ip, run, "Pairing with the PC");
             match moonlight::pair(net, &ip, &addr) {
                 Ok(true) => {}
                 Ok(false) => return Self::fail("Couldn't pair with that PC. Is Solinear open on it?"),
                 Err(e) => return Self::fail(&e),
             }
         }
+        if cancelled() {
+            return Self::cancelled();
+        }
         let cfg = self.cfg.lock().unwrap().clone();
-        self.stage(&ip, "Setting up the keyboard");
+        self.stage(&ip, run, "Setting up the keyboard");
         moonlight::match_keys(net, &ip, &addr, cfg.get("match_keys").and_then(Value::as_bool).unwrap_or(true), shared);
         let info = moonlight::agent_info(net, &ip).unwrap_or(Value::Null);
         let screens = screens::from_info(&info);
@@ -1193,7 +1373,7 @@ impl App {
         let live = chosen.as_ref().filter(|c| screen.is_some() && screens::live_only(&c.id) && !c.primary)
             .and_then(|c| screens.iter().position(|s| s.id == c.id)).filter(|n| *n < 12);
         if let (Some(_), Some(c)) = (&screen, chosen.as_ref().filter(|c| !screens::live_only(&c.id))) {
-            self.stage(&ip, "Switching screens");
+            self.stage(&ip, run, "Switching screens");
             if let Ok((200, v)) = moonlight::agent_post(net, &ip, "/screen", json!({"id": c.id})) {
                 if v["restarted"] == true {
                     std::thread::sleep(Duration::from_secs(1));
@@ -1213,10 +1393,13 @@ impl App {
         }
         let direct = self.net.ping(&ip).map(|p| p.0).unwrap_or(false);
         let mut slot = self.session.lock().unwrap();
+        if cancelled() {
+            return Self::cancelled(); // checked under the lock: Disconnect can't slip in between here and the stream
+        }
         if let Some(mut old) = slot.take() {
             let _ = old.child.kill();
         }
-        self.stage(&ip, "Opening the stream");
+        self.stage(&ip, run, "Opening the stream");
         let started = std::time::SystemTime::now();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (child, ctl) = moonlight::stream(&addr, &opts, direct, self.line_handler(id)).map_err(err)?;
@@ -1423,7 +1606,25 @@ impl App {
         Ok(v)
     }
 
+    /// "Do it for me": one /agent/<op> call to an owned PC's agent (start, events, reply, permission, cancel).
+    /// Permission questions come back as events to whoever polls them, so the desktop gets them like the phone does.
+    pub fn agent_call(self: &Arc<Self>, ip: String, op: String, body: Value) -> R {
+        let mut body = agent_body(&op, &body)?;
+        agent_target(self.net.peers(), &ip)?;
+        if op == "start" {
+            body["device"] = moonlight::hostname().into();
+        }
+        // events is a long poll (the host waits up to 25 s)
+        let (code, v) = self.net.agent("POST", &ip, &format!("/agent/{op}"), Some(body), Duration::from_secs(32))?;
+        match code {
+            200 => Ok(v),
+            403 | 404 | 409 => Err(format!("{code}:{}", v["error"].as_str().unwrap_or("The host refused."))),
+            _ => Err(v["error"].as_str().unwrap_or("The host refused.").into()),
+        }
+    }
+
     pub fn toolbar_end(self: &Arc<Self>) -> R {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
         if let Some(mut s) = self.session.lock().unwrap().take() {
             let _ = s.child.kill();
             self.net.disconnect();
@@ -1477,7 +1678,8 @@ impl App {
         Ok(json!({"ok": true}))
     }
 
-    pub fn disconnect(self: &Arc<Self>) -> R {
+    pub fn disconnect(self: &Arc<Self>, run: Option<u64>) -> R {
+        self.cancelled_run.fetch_max(run.unwrap_or(0), Ordering::SeqCst);
         self.toolbar_end()
     }
 
@@ -1501,6 +1703,26 @@ impl App {
     }
 }
 
+/// Only the fields each /agent op needs, from the UI's body.
+fn agent_body(op: &str, body: &Value) -> Result<Value, String> {
+    let (Some(o), Some(keys)) = (body.as_object(), ["start", "events", "reply", "permission", "cancel"].iter().position(|k| *k == op).map(|i| {
+        [&["agent", "prompt"][..], &["id", "since", "wait_s"], &["id", "prompt"], &["id", "request_id", "allow"], &["id"]][i]
+    })) else {
+        return Err("Unknown agent call.".into());
+    };
+    Ok(Value::Object(o.iter().filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()))
+}
+
+/// Fails closed: `ip` must be an address of a peer we know and own.
+fn agent_target(peers: Result<Vec<crate::net::Peer>, String>, ip: &str) -> Result<(), String> {
+    ip.parse::<std::net::IpAddr>().map_err(|_| "Bad address.".to_string())?;
+    match peers?.iter().find(|p| p.ip == ip) {
+        None => Err("That PC isn't on your network.".into()),
+        Some(p) if p.shared => Err("Not available on a PC shared with you.".into()),
+        Some(_) => Ok(()),
+    }
+}
+
 /// `#[tauri::command]` wrappers: each runs the App method on a blocking thread (they wait on processes and HTTP).
 macro_rules! commands {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {$(
@@ -1520,16 +1742,17 @@ commands! {
     hosts();
     wake(ip: String);
     host_action(ip: String, name: String);
+    agent_call(ip: String, op: String, body: Value);
     settings();
     save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool,
                   privacy_blackout: bool, privacy_lock: bool, notify_connect: bool);
     advanced();
     save_advanced(adv: Value);
-    play(ip: String, name: String, screen: Option<String>);
+    play(ip: String, name: String, screen: Option<String>, run: Option<u64>);
     diagnostics();
     set_autostart(enabled: bool);
     session();
-    disconnect();
+    disconnect(run: Option<u64>);
     update_check();
     update_install();
     update_progress();
@@ -1541,9 +1764,11 @@ commands! {
     approve_decide(id: String, allow: bool);
     set_agent_mode(enabled: bool);
     choose_inbox();
+    set_open_links(enabled: bool);
     allow(kind: String);
     open_link(url: String);
     guests();
+    activity();
     guest_add(login: String, name: String, input: bool, clipboard: bool, files: bool, expires_in: Option<u64>, ask: bool);
     guest_remove(login: String);
     guest_answer(id: u64, allow: bool);
@@ -1552,9 +1777,94 @@ commands! {
     pick_and_send(ip: String, name: String, folder: bool);
 }
 
+/// The waker's `state` reply: one `<tailnet-ip> <on|sleep|off|quiet|gone> <seconds> [arp=..]` line per host.
+fn waker_states(reply: &str) -> std::collections::HashMap<String, (String, u64)> {
+    reply.lines().filter_map(|l| {
+        let mut t = l.split_whitespace();
+        Some((t.next()?.to_string(), (t.next()?.to_string(), t.next()?.parse().ok()?)))
+    }).collect()
+}
+
+/// What an offline PC's card says, from the waker's view of it (same wording as Android).
+fn waker_line(state: &str, secs: u64) -> Option<String> {
+    let age = if secs < 3600 { format!("{} min", (secs / 60).max(1)) } else if secs < 86400 { format!("{} h", secs / 3600) } else { format!("{} d", secs / 86400) };
+    Some(match state {
+        "sleep" => format!("Asleep · {age}"),
+        "off" => "Shut down".into(),
+        "on" | "quiet" => "On, Solinear not answering".into(),
+        "gone" => "Unplugged or off the network".into(),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    struct SlowUdp;
+    impl crate::agent::Whois for SlowUdp {
+        fn whois(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    impl crate::net::Net for SlowUdp {
+        fn status(&self) -> Result<crate::net::Status, String> { Err("x".into()) }
+        fn peers(&self) -> Result<Vec<crate::net::Peer>, String> { Err("x".into()) }
+        fn ping(&self, _: &str) -> Result<(bool, Option<f64>), String> { Err("x".into()) }
+        fn login_url(&self) -> Result<String, String> { Err("x".into()) }
+        fn logout(&self) -> Result<(), String> { Err("x".into()) }
+        fn agent(&self, _: &str, _: &str, _: &str, _: Option<serde_json::Value>, _: std::time::Duration) -> Result<(u16, serde_json::Value), String> { Err("x".into()) }
+        fn agent_bind(&self, a: &str) -> String { a.into() }
+        fn host(&self, _: bool, _: &str, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+        fn connect(&self, ip: &str) -> Result<String, String> { Ok(ip.into()) }
+        fn udp(&self, _: &str, _: u16, _: &str) -> Result<String, String> {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            Err("slow".into())
+        }
+    }
+
+    #[test]
+    fn waker_states_never_block_hosts() {
+        let app = App::new(Arc::new(SlowUdp));
+        let t = Instant::now();
+        assert!(app.waker_states_cached("100.1.1.9").is_empty());
+        assert!(app.waker_states_cached("100.1.1.9").is_empty()); // single-flight: the second call doesn't wait either
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn waker_state_wording() {
+        let m = super::waker_states("100.1.1.1 sleep 7300 arp=0
+100.1.1.2 gone 5
+bad line
+100.1.1.3 off x");
+        assert_eq!(m.len(), 2);
+        let (st, secs) = &m["100.1.1.1"];
+        assert_eq!(super::waker_line(st, *secs).as_deref(), Some("Asleep · 2 h"));
+        assert_eq!(super::waker_line("sleep", 10).as_deref(), Some("Asleep · 1 min"));
+        assert_eq!(super::waker_line("off", 0).as_deref(), Some("Shut down"));
+        assert_eq!(super::waker_line("quiet", 0).as_deref(), Some("On, Solinear not answering"));
+        assert_eq!(super::waker_line("gone", 0).as_deref(), Some("Unplugged or off the network"));
+        assert_eq!(super::waker_line("?", 0), None);
+    }
+
+    #[test]
+    fn peek_notice_once_per_30_seconds() {
+        let (mut last, t0) = (None, Instant::now());
+        assert!(super::notice_due(&mut last, t0));
+        assert!(!super::notice_due(&mut last, t0 + Duration::from_secs(29)));
+        assert!(super::notice_due(&mut last, t0 + Duration::from_secs(30)));
+    }
+
     use super::*;
+
+    #[test]
+    fn only_plain_web_links_are_opened() {
+        assert!(super::web_link("https://example.com/a?b=1&c=2,3#d"));
+        assert!(super::web_link("http://192.168.1.1/"));
+        for bad in ["", "file:///C:/x.exe", r"C:\Windows\notepad.exe", "ms-settings:", "javascript:alert(1)", "https://a b", "https://a\" --x", "https://a\n"] {
+            assert!(!super::web_link(bad), "{bad:?}");
+        }
+        assert!(!super::web_link(&format!("https://{}", "a".repeat(2048))));
+    }
 
     #[test]
     fn agent_mode_self_calls_go_through_phone_approvals() {
@@ -1581,6 +1891,23 @@ mod tests {
     }
 
     #[test]
+    fn cancel_holds_even_when_it_lands_before_its_connect() {
+        let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
+        app.disconnect(Some(5)).unwrap();
+        let start = app.cancels.load(Ordering::SeqCst); // play 5 reads its baseline only now
+        assert!(app.cancelled_since(start, Some(5)));
+        assert!(!app.cancelled_since(start, Some(6)));
+        app.disconnect(None).unwrap(); // tray or toolbar: whatever is on its way
+        assert!(app.cancelled_since(start, Some(6)));
+    }
+
+    #[test]
+    fn standby_info_offers_nothing_that_needs_the_app() {
+        let v = standby_info(json!({"name": "pc", "macs": ["a"], "ai_control": true, "input": 1, "agents": [1]}));
+        assert_eq!(v, json!({"name": "pc", "macs": ["a"]}));
+    }
+
+    #[test]
     fn toolbar_endpoint_needs_its_token_and_reports_no_stream() {
         let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
         let (port, token) = app.ctl_start();
@@ -1593,5 +1920,18 @@ mod tests {
         assert_eq!(post(&token, "toolbar_info"), (400, json!({"error": "No stream is running."})));
         assert_eq!(post(&token, "nope").0, 400);
         assert!(!(57980..=58010).contains(&port));
+    }
+
+    #[test]
+    fn agent_call_guards() {
+        let peer = |ip: &str, shared| crate::net::Peer { name: "pc".into(), ip: ip.into(), online: true, direct: None, relay: None, relay_name: None, shared, owner: None };
+        let ps = || Ok(vec![peer("100.1.1.1", false), peer("100.1.1.2", true)]);
+        assert!(agent_target(ps(), "100.1.1.1").is_ok());
+        assert!(agent_target(ps(), "evil.example").is_err());
+        assert!(agent_target(ps(), "100.9.9.9").is_err());
+        assert!(agent_target(ps(), "100.1.1.2").is_err());
+        assert!(agent_target(Err("down".into()), "100.1.1.1").is_err());
+        assert_eq!(agent_body("start", &json!({"agent": "a", "prompt": "p", "device": "x", "junk": 1})).unwrap(), json!({"agent": "a", "prompt": "p"}));
+        assert!(agent_body("start", &json!("s")).is_err() && agent_body("format", &json!({})).is_err());
     }
 }

@@ -268,7 +268,7 @@ mod tests {
         for p in ["/pair", "/cancel", "/session"] {
             assert!(allowed(p, &g), "{p}");
         }
-        assert!(!allowed("/clip/get", &g) && !allowed("/file/put", &g));
+        assert!(!allowed("/clip/get", &g) && !allowed("/file/put", &g) && !allowed("/peek", &g));
         g.perms = Perms::FULL;
         assert!(allowed("/clip/get", &g) && allowed("/clip/set", &g) && allowed("/file/put", &g));
         for p in ["/action", "/keys", "/screen", "/input", "/ai/screenshot", "/ai/run", "/ai/job/start", "/ai/ui/click", "/nope", ""] {

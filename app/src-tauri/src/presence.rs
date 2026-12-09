@@ -256,6 +256,7 @@ fn started(app: &App, login: &str, host: &str) {
     let text = connect_text(&client, &guest.as_ref().map_or(login.to_string(), |g| format!("guest {g}")), MAC);
     popup(app, &text);
     app.toast(&text);
+    crate::activity::log("stream_start", &client, &guest.as_ref().map_or("owner".into(), |g| format!("guest {g}")));
     if let Some(g) = &guest {
         app.emit("guest-stream", serde_json::json!({"login": g, "client": client})); // the End button
     }
@@ -295,12 +296,12 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
             match tracker.feed(c, d, reset, Instant::now()) {
                 Edge::Start => started(&app, &login, &host),
                 Edge::End => {
-                    let lock = {
+                    let (lock, client, guest) = {
                         let mut s = app.presence.state.lock().unwrap();
-                        s.client = None;
-                        s.guest = None;
-                        std::mem::take(&mut s.lock)
+                        let (client, guest) = (s.client.take(), s.guest.take());
+                        (std::mem::take(&mut s.lock), client, guest)
                     };
+                    crate::activity::log("stream_end", client.as_deref().unwrap_or("A device"), &guest.map_or("owner".into(), |g| format!("guest {g}")));
                     ended(&app, &host, lock);
                 }
                 Edge::None => {}
@@ -310,6 +311,7 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
             if Instant::now() >= next_beat {
                 next_beat = Instant::now() + HEARTBEAT;
                 beat(&app, host.clone());
+                app.refresh_standby();
             }
             std::thread::sleep(Duration::from_secs(2));
         }

@@ -68,6 +68,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["text"], "properties": {"host": host, "text": {"type": "string"}, "window": window}}},
         {"name": "wait_for", "description": "Waits until an element whose name contains the text shows up in the front window (checked every second), and returns it. Fails after timeout_s.",
          "inputSchema": {"type": "object", "required": ["text"], "properties": {"host": host, "text": {"type": "string"}, "timeout_s": {"type": "number", "description": "At most 50. Default 10."}, "window": window}}},
+        {"name": "activity_since", "description": "A computer's activity log (who streamed or was let in, files and links received, peeks, AI commands, wakes) since a time, newest first (at most 500): [{t (unix ms), kind, who, detail}].",
+         "inputSchema": {"type": "object", "properties": {"host": host, "since": {"type": "number", "description": "Unix ms; only newer entries. Default 0 (all kept)."}}}},
         {"name": "zoom", "description": "A close-up of part of the screen at its real resolution, for small text. x, y, w, h are pixels of the latest screenshot.",
          "inputSchema": {"type": "object", "required": ["x", "y", "w", "h"], "properties": {"host": host, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}}}},
     ])
@@ -306,6 +308,7 @@ fn call_tool(ctl: &dyn Ctl, name: &str, a: &Value) -> Result<Vec<Value>, String>
             let v = ai("zoom", json!({"x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}))?;
             Ok(vec![image(&v), json!({"type": "text", "text": format!("{}x{} close-up of the screenshot area at {},{} ({} screen pixels per image pixel)", v["width"], v["height"], v["x"], v["y"], v["scale"])})])
         }
+        "activity_since" => Ok(vec![text(&ctl.call("activity", json!({"ip": ip, "since": a["since"].as_u64().unwrap_or(0)}))?)]),
         "job_status" => {
             let h = all_hosts(ctl)?.into_iter().find(|h| h["ip"] == ip.as_str()).unwrap_or_default();
             let mut r = row(&h, ai("job/poll", json!({"id": a["id"]})), false);
@@ -423,7 +426,7 @@ mod tests {
         assert!(handle(&f, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let names: Vec<_> = handle(&f, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap()["result"]["tools"]
             .as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list_hosts", "screenshot", "act", "run", "run_all", "job_status", "find_file", "ui_tree", "ui_click", "ui_type", "ui_find", "wait_for", "zoom"]);
+        assert_eq!(names, ["list_hosts", "screenshot", "act", "run", "run_all", "job_status", "find_file", "ui_tree", "ui_click", "ui_type", "ui_find", "wait_for", "activity_since", "zoom"]);
         assert_eq!(handle(&f, &json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap()["error"]["code"], -32601);
     }
 

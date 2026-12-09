@@ -59,17 +59,18 @@
 </svg>
 <div id="wrap">
   <div id="pill" data-tauri-drag-region>
-    <div id="grip" data-tauri-drag-region title="Drag to move"><svg><use href="#grip"/></svg></div>
-    <div id="screens" role="group" aria-label="Host screen" hidden></div>
+    <div id="grip" data-tauri-drag-region title="Drag to move" data-i18n-title="tbDrag"><svg><use href="#grip"/></svg></div>
+    <div id="screens" role="group" aria-label="Host screen" data-i18n-aria="tbHostScreen" hidden></div>
     <button class="tb" id="fullBtn"><svg><use href="#full"/></svg></button>
-    <button class="tb game" id="gameBtn" aria-pressed="false"><svg><use href="#pad"/></svg><span>GAME</span></button>
-    <button class="tb" id="menuBtn" aria-label="Menu" aria-haspopup="menu" aria-expanded="false" title="Menu"><svg><use href="#menu"/></svg></button>
+    <button class="tb game" id="gameBtn" aria-pressed="false"><svg><use href="#pad"/></svg><span data-i18n="tbGame">GAME</span></button>
+    <button class="tb" id="menuBtn" aria-label="Menu" data-i18n-aria="tbMenu" aria-haspopup="menu" aria-expanded="false" title="Menu" data-i18n-title="tbMenu"><svg><use href="#menu"/></svg></button>
   </div>
   <div id="gameNote" role="status" hidden></div>
   <div id="tip" role="status" hidden></div>
   <div id="panel" role="menu" hidden></div>
 </div>
 <script>if (!window.__TAURI__) document.write('<script src="mock.js"><\/script>');</script>
+<script src="i18n.js"></script>
 <script src="toolbar.js"></script>
 </body>
 </html>

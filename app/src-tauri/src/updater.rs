@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::SeqCst};
 use std::time::Duration;
 
-const REPO: &str = "https://api.github.com/repos/v7ren/potato-remote-desktop-wrapper/releases/tags/";
+const REPO: &str = "https://api.github.com/repos/v7ren/solinear/releases/tags/";
 const TAG: &str = if MAC { "mac-build" } else { "windows-build" };
 const ASSET: &str = if MAC { "Solinear-mac.zip" } else { "Solinear-windows.msi" };
 /// base64 ed25519 public key; the matching private key signs releases (`solinear sign`) and never enters the repo.
