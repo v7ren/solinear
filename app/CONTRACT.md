@@ -160,6 +160,10 @@ batch adds `from` and `batch_done`). `/info` says `"share": 1`. Files land in th
 folder, under the sender's relative path, never outside it and never over an existing file (files.rs). While
 streaming, the client keeps both clipboards' text the same (commands.rs: clip_loop).
 
+`POST /open` (`{url}`, owner only, never a guest) is the phone's "Send to my PC" for a link: an http(s) address,
+opened in the default browser only if "Open links sent from my phone" is on (default off). Answers `{opened: bool}`;
+the phone puts the link on the clipboard with `/clip/set` first.
+
 ## Stream presence, privacy, Waker heartbeat (presence.rs, privacy.rs)
 
 A hosting Solinear watches the streaming server's log (`apollo/apollo.log`, both Apollo and Sunshine) for
