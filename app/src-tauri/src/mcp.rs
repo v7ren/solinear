@@ -68,7 +68,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["text"], "properties": {"host": host, "text": {"type": "string"}, "window": window}}},
         {"name": "wait_for", "description": "Waits until an element whose name contains the text shows up in the front window (checked every second), and returns it. Fails after timeout_s.",
          "inputSchema": {"type": "object", "required": ["text"], "properties": {"host": host, "text": {"type": "string"}, "timeout_s": {"type": "number", "description": "At most 50. Default 10."}, "window": window}}},
-        {"name": "activity_since", "description": "A computer's activity log (who streamed or was let in, files and links received, peeks, AI commands, wakes) since a time, oldest first: [{t (unix ms), kind, who, detail}].",
+        {"name": "activity_since", "description": "A computer's activity log (who streamed or was let in, files and links received, peeks, AI commands, wakes) since a time, newest first (at most 500): [{t (unix ms), kind, who, detail}].",
          "inputSchema": {"type": "object", "properties": {"host": host, "since": {"type": "number", "description": "Unix ms; only newer entries. Default 0 (all kept)."}}}},
         {"name": "zoom", "description": "A close-up of part of the screen at its real resolution, for small text. x, y, w, h are pixels of the latest screenshot.",
          "inputSchema": {"type": "object", "required": ["x", "y", "w", "h"], "properties": {"host": host, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}}}},

@@ -68,8 +68,8 @@ pub trait Hooks: Send + Sync {
         err(404, "not found")
     }
 
-    /// `GET /activity?since=<unix ms>` (owner only): this PC's activity log entries newer than `since`.
-    fn activity(&self, _since: u64) -> (u16, Value) {
+    /// `GET /activity?since=<unix ms>&limit=<n>` (owner only): this PC's activity log entries newer than `since`, newest first.
+    fn activity(&self, _since: u64, _limit: usize) -> (u16, Value) {
         err(404, "not found")
     }
 
@@ -196,8 +196,8 @@ impl Agent {
             return self.hooks.peek(device.unwrap_or("another device"));
         }
         if activity {
-            let since = query.strip_prefix("since=").and_then(|s| s.parse().ok()).unwrap_or(0);
-            return self.hooks.activity(since);
+            let q = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).and_then(|v| v.parse::<u64>().ok());
+            return self.hooks.activity(q("since").unwrap_or(0), q("limit").unwrap_or(50).min(500) as usize);
         }
         if wait {
             // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
@@ -465,8 +465,8 @@ mod tests {
             self.log.lock().unwrap().push(format!("peek:{device}"));
             (200, json!({"image": "", "mime": "image/jpeg"}))
         }
-        fn activity(&self, since: u64) -> (u16, Value) {
-            self.log.lock().unwrap().push(format!("activity:{since}"));
+        fn activity(&self, since: u64, limit: usize) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("activity:{since}:{limit}"));
             (200, json!([{"t": 5, "kind": "peek", "who": "Pixel", "detail": ""}]))
         }
         fn share(&self, op: &str, _body: &Value) -> (u16, Value) {
@@ -751,13 +751,13 @@ mod tests {
     #[test]
     fn activity_owner_only() {
         let t = T::new();
-        assert_eq!(t.get("/activity?since=42").0, 200);
+        assert_eq!(t.get("/activity?since=42&limit=9999").0, 200);
         assert_eq!(t.post("/activity", json!({})).0, 404);
         guest_of(&t, true, true);
         assert_eq!(t.get("/activity?since=0").0, 403);
         t.who(Some("stranger@gmail.com"));
         assert_eq!(t.get("/activity").0, 403);
-        assert_eq!(t.log(), ["activity:42"]);
+        assert_eq!(t.log(), ["activity:42:500"]);
     }
 
     #[test]
