@@ -1190,6 +1190,9 @@ impl App {
         }
         self.stage(&ip, "Checking this device is paired");
         if !moonlight::is_paired(&addr) {
+            if cancelled() {
+                return Self::cancelled();
+            }
             self.stage(&ip, "Pairing with the PC");
             match moonlight::pair(net, &ip, &addr) {
                 Ok(true) => {}
