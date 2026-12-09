@@ -119,6 +119,15 @@ fn parse_size(s: &str) -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// `/info` as the network service gives it while nobody is signed in: nothing that needs the app is offered.
+fn standby_info(mut v: Value) -> Value {
+    if let Some(m) = v.as_object_mut() {
+        // absent, as on an older host: clients already hide what isn't announced
+        m.retain(|k, _| !["ai_control", "share", "input", "sleep", "update", "approve", "agents"].contains(&k.as_str()));
+    }
+    v
+}
+
 /// What the host agent does on this PC, on the owner's request.
 struct HostHooks {
     app: Arc<App>,
@@ -485,7 +494,11 @@ impl App {
         if let Some(mut o) = self.overlay.lock().unwrap().take() {
             let _ = o.kill();
         }
-        self.server.stop();
+        // "always reachable": the streaming service stays up for the sign-in screen
+        // (also while our own helper stands in for the network service: installed() rather than net.persistent())
+        if !(crate::always::installed() && apollo::service_mode()) {
+            self.server.stop();
+        }
         self.net.stop();
     }
 
@@ -722,6 +735,17 @@ impl App {
     }
 
     // --- hosting ---
+    /// Tell the network service what `/info` should say while nobody is signed in. Called on presence.rs's heartbeat,
+    /// so renames and new screens get there, and so does a service that took over after hosting started.
+    pub fn refresh_standby(self: &Arc<Self>) {
+        if !self.net.persistent() {
+            return;
+        }
+        let Ok(Status { name: Some(name), .. }) = self.net.status() else { return };
+        let hooks = HostHooks { app: self.clone(), name, ai_noticed: Mutex::new(None) };
+        self.net.standby(&standby_info(hooks.info()));
+    }
+
     fn start_hosting(self: &Arc<Self>, me: &Status) -> Result<(), String> {
         let mut slot = self.agent.lock().unwrap();
         if slot.is_some() {
@@ -1655,6 +1679,7 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn cancel_holds_even_when_it_lands_before_its_connect() {
         let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
         app.disconnect(Some(5)).unwrap();
@@ -1663,6 +1688,11 @@ mod tests {
         assert!(!app.cancelled_since(start, Some(6)));
         app.disconnect(None).unwrap(); // tray or toolbar: whatever is on its way
         assert!(app.cancelled_since(start, Some(6)));
+=======
+    fn standby_info_offers_nothing_that_needs_the_app() {
+        let v = standby_info(json!({"name": "pc", "macs": ["a"], "ai_control": true, "input": 1, "agents": [1]}));
+        assert_eq!(v, json!({"name": "pc", "macs": ["a"]}));
+>>>>>>> lane/always
     }
 
     #[test]

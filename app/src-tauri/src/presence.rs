@@ -310,6 +310,7 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
             if Instant::now() >= next_beat {
                 next_beat = Instant::now() + HEARTBEAT;
                 beat(&app, host.clone());
+                app.refresh_standby();
             }
             std::thread::sleep(Duration::from_secs(2));
         }
