@@ -177,10 +177,10 @@ the screen being streamed (else the main screen) without starting a stream. Answ
 409 `{error: "locked"}` if the capture fails (a locked screen or secure desktop; on a Mac, missing Screen Recording permission); 500 `{error}` otherwise. Nothing is stored. No privacy setting forbids it (blackout and lock only apply to
 streams).
 
-`GET /activity?since=<unix ms>` (owner only: guests get 403) answers this PC's activity log (activity.rs) as a JSON
-array of `{t (unix ms), kind, who, detail}`, oldest first, only entries with `t > since` (default 0). Kinds:
+`GET /activity?since=<unix ms>&limit=<n>` (owner only: guests get 403) answers this PC's activity log (activity.rs) as a JSON
+array of `{t (unix ms), kind, who, detail}`, newest first, only entries with `t > since` (default 0), at most `limit` (default 50, max 500). Kinds:
 stream_start, stream_end (who = device, detail "owner" or "guest <login>"), guest_allow, guest_deny, guest_end,
-file, link (query string left out), peek, agent, ai (not screenshots or polling), wake. Kept in `activity.jsonl`
+file, link (scheme and host only), peek, agent, ai (the op only, never the command; not screenshots or polling), wake. Kept in `activity.jsonl`
 in the app's data folder, at most 2000 lines (the oldest are dropped). The MCP tool `activity_since {host?, since?}`
 reads it; the Tauri command `activity` (no args) gives the UI the last 50, newest first.
 

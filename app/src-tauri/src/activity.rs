@@ -12,7 +12,8 @@ const KEEP: usize = 1500;
 /// Entries are cut to this many characters per text field: 2000 lines stay well under 1 MB.
 const FIELD: usize = 120;
 
-static LOCK: Mutex<()> = Mutex::new(());
+/// The file's path and line count, set on first use so an append doesn't have to read the file.
+static LOCK: Mutex<Option<(std::path::PathBuf, usize)>> = Mutex::new(None);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -23,9 +24,12 @@ pub fn log(kind: &str, who: &str, detail: &str) {
     let _ = append(&crate::store::data_dir().join("activity.jsonl"), now_ms(), kind, who, detail);
 }
 
-/// Entries newer than `since` (unix ms), oldest first.
-pub fn since(since: u64) -> Value {
-    Value::Array(read(&crate::store::data_dir().join("activity.jsonl"), since))
+/// Entries newer than `since` (unix ms), newest first, at most `limit`.
+pub fn recent(since: u64, limit: usize) -> Value {
+    let mut v = read(&crate::store::data_dir().join("activity.jsonl"), since);
+    v.reverse();
+    v.truncate(limit);
+    Value::Array(v)
 }
 
 fn cut(s: &str) -> String {
@@ -33,22 +37,31 @@ fn cut(s: &str) -> String {
 }
 
 fn append(path: &Path, t: u64, kind: &str, who: &str, detail: &str) -> std::io::Result<()> {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_none_or(|(p, _)| p != path) {
+        *g = Some((path.to_path_buf(), std::fs::read_to_string(path).map_or(0, |t| t.lines().count())));
+    }
+    let count = &mut g.as_mut().unwrap().1;
     let line = json!({"t": t, "kind": kind, "who": cut(who), "detail": cut(detail)}).to_string();
-    if let Ok(text) = std::fs::read_to_string(path) {
+    if *count >= MAX_LINES {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        if lines.len() >= MAX_LINES {
-            let mut kept = lines[lines.len() - (KEEP - 1)..].join("\n");
-            kept.push('\n');
-            kept.push_str(&line);
-            kept.push('\n');
-            return std::fs::write(path, kept);
-        }
+        let mut kept = lines[lines.len().saturating_sub(KEEP - 1)..].join("\n");
+        kept.push('\n');
+        kept.push_str(&line);
+        kept.push('\n');
+        let tmp = path.with_extension("jsonl.tmp");
+        std::fs::write(&tmp, kept)?;
+        std::fs::rename(&tmp, path)?; // atomic: a crash never leaves a half-written log
+        *count = KEEP;
+        return Ok(());
     }
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path)?, "{line}")
+    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path)?, "{line}")?;
+    *count += 1;
+    Ok(())
 }
 
 fn read(path: &Path, since: u64) -> Vec<Value> {
@@ -74,6 +87,7 @@ mod tests {
         assert_eq!(all[0]["detail"].as_str().unwrap().len(), FIELD);
         assert!(std::fs::metadata(&p).unwrap().len() < 1 << 20);
         assert_eq!(read(&p, MAX_LINES as u64 + 4).len(), 1);
+        assert!(!p.with_extension("jsonl.tmp").exists());
         std::fs::remove_file(&p).unwrap();
     }
 }

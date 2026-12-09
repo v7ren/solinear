@@ -296,13 +296,12 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
             match tracker.feed(c, d, reset, Instant::now()) {
                 Edge::Start => started(&app, &login, &host),
                 Edge::End => {
-                    let lock = {
+                    let (lock, client, guest) = {
                         let mut s = app.presence.state.lock().unwrap();
-                        crate::activity::log("stream_end", s.client.as_deref().unwrap_or("A device"), &s.guest.as_ref().map_or("owner".into(), |g| format!("guest {g}")));
-                        s.client = None;
-                        s.guest = None;
-                        std::mem::take(&mut s.lock)
+                        let (client, guest) = (s.client.take(), s.guest.take());
+                        (std::mem::take(&mut s.lock), client, guest)
                     };
+                    crate::activity::log("stream_end", client.as_deref().unwrap_or("A device"), &guest.map_or("owner".into(), |g| format!("guest {g}")));
                     ended(&app, &host, lock);
                 }
                 Edge::None => {}

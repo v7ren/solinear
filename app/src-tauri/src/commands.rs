@@ -261,8 +261,8 @@ impl Hooks for HostHooks {
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
     }
-    fn activity(&self, since: u64) -> (u16, Value) {
-        (200, crate::activity::since(since))
+    fn activity(&self, since: u64, limit: usize) -> (u16, Value) {
+        (200, crate::activity::recent(since, limit))
     }
     fn peek(&self, device: &str) -> (u16, Value) {
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -290,7 +290,7 @@ impl Hooks for HostHooks {
             "open" => match body["url"].as_str().filter(|u| web_link(u)) {
                 Some(u) => {
                     let opened = self.app.cfg_bool("open_links", false) && open_as_user(u);
-                    crate::activity::log("link", "another device", &format!("{}{}", u.split(['?', '#']).next().unwrap_or(""), if opened { "" } else { " (not opened: setting off)" })); // no query: it may hold secrets
+                    crate::activity::log("link", "another device", &format!("{}{}", link_host(u), if opened { "" } else { " (not opened: setting off)" })); // scheme + host only: the rest may hold secrets
                     (200, json!({"opened": opened}))
                 }
                 None => (400, json!({"error": "bad link"})),
@@ -326,7 +326,7 @@ impl Hooks for HostHooks {
     }
     fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
         if !["screenshot", "zoom", "ui/tree", "ui/find", "job/poll"].contains(&op) {
-            crate::activity::log("ai", body["from"].as_str().unwrap_or("AI agent"), &format!("{op} {}", body["command"].as_str().unwrap_or("")));
+            crate::activity::log("ai", body["from"].as_str().unwrap_or("AI agent"), op); // never the command text
         }
         {
             let mut seen = self.ai_noticed.lock().unwrap();
@@ -337,6 +337,13 @@ impl Hooks for HostHooks {
         }
         self.app.ai_local(op, body)
     }
+}
+
+/// "https://host" of a link: no userinfo, port, path or query.
+fn link_host(u: &str) -> String {
+    let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    format!("{scheme}://{}", auth.rsplit('@').next().unwrap_or(""))
 }
 
 /// True at most once per 30 s (a Peek's refreshes shouldn't pop up each time).
@@ -395,10 +402,7 @@ impl App {
     /// The pending requests, the guests and who streams now (for the host page).
     /// The last 50 entries of this PC's activity log, newest first (This PC page).
     pub fn activity(self: &Arc<Self>) -> R {
-        let mut v = crate::activity::since(0).as_array().cloned().unwrap_or_default();
-        v.reverse();
-        v.truncate(50);
-        Ok(Value::Array(v))
+        Ok(crate::activity::recent(0, 50))
     }
 
     pub fn guests(self: &Arc<Self>) -> R {
@@ -704,8 +708,8 @@ impl App {
             }
             "ai_hosts" => self.ai_hosts(),
             "activity" => match (s("ip")?.as_str(), a["since"].as_u64().unwrap_or(0)) {
-                ("self", since) => Ok(crate::activity::since(since)),
-                (ip, since) => match self.net.agent("GET", ip, &format!("/activity?since={since}"), None, Duration::from_secs(15))? {
+                ("self", since) => Ok(crate::activity::recent(since, 500)),
+                (ip, since) => match self.net.agent("GET", ip, &format!("/activity?since={since}&limit=500"), None, Duration::from_secs(15))? {
                     (200, v) => Ok(v),
                     (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
                 },

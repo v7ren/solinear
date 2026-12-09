@@ -619,7 +619,7 @@ async function loadActivity() {
       h("span.mono.tiny.muted", {}, ago(x.t)))) : [h("p.muted.small", {}, "Nothing yet.")]));
   } catch (e) { /* nothing to show */ }
 }
-setInterval(loadActivity, 10000);
+setInterval(() => { if (!document.hidden && !$("page-thispc").hidden) loadActivity(); }, 10000);   // only while it is on screen
 loadActivity();
 
 // ---------- updates (builds from GitHub): the strip at the bottom of the sidebar ----------
