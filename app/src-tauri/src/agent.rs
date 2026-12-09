@@ -64,7 +64,7 @@ pub trait Hooks: Send + Sync {
     }
 
     /// `GET /peek` (owner only, not behind the AI switch): a small JPEG of the screen as `{image (base64), mime, width, height}`.
-    fn peek(&self) -> (u16, Value) {
+    fn peek(&self, _device: &str) -> (u16, Value) {
         err(404, "not found")
     }
 
@@ -187,7 +187,7 @@ impl Agent {
             return err(403, "Guests can't do that on this computer.");
         }
         if peek {
-            return self.hooks.peek();
+            return self.hooks.peek(device.unwrap_or("another device"));
         }
         if wait {
             // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
@@ -451,8 +451,8 @@ mod tests {
             self.log.lock().unwrap().push(format!("input:{}", body["events"].as_array().map_or(0, |a| a.len())));
             (200, json!({"ok": true}))
         }
-        fn peek(&self) -> (u16, Value) {
-            self.log.lock().unwrap().push("peek".into());
+        fn peek(&self, device: &str) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("peek:{device}"));
             (200, json!({"image": "", "mime": "image/jpeg"}))
         }
         fn share(&self, op: &str, _body: &Value) -> (u16, Value) {
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(t.get("/peek").0, 403);
         t.who(Some("stranger@gmail.com"));
         assert_eq!(t.get("/peek").0, 403);
-        assert_eq!(t.log(), ["peek"]);
+        assert_eq!(t.log(), ["peek:another device"]);
     }
 
     #[test]
