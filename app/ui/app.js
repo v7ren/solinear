@@ -258,10 +258,14 @@ function doItDlg(host) {
   const note = h("p.muted.tiny", {}, "");
   const go = h("button.btn", {}, "Start"), stop = h("button.btn.stop", { hidden: true }, "Stop"), x = h("button.btn-line", {}, "Close");
   const add = (t, cls = "") => { last = null; const d = h("div" + cls, { style: "margin:6px 0" }, t); log.append(d); log.scrollTop = log.scrollHeight; return d; };
-  const busy = (on) => { running = on; go.hidden = on; stop.hidden = !on; task.disabled = pick.disabled = on; };
+  const busy = (on) => { running = on; if (!on) for (const c of log.querySelectorAll(".apr")) c.parentNode.remove(); go.hidden = on; stop.hidden = !on; task.disabled = pick.disabled = on; };
   const close = () => { closed = true; if (running && id) call("cancel", { id }).catch(() => {}); back.remove(); };
   const ask = (e) => {
-    const done = (allow, card) => { card.querySelector(".apr").remove(); card.append(allow ? "Allowed." : "Denied."); call("permission", { id, request_id: e.request_id, allow }).catch((er) => fail(`Couldn't answer: ${er}`)); };
+    const done = async (allow, card) => {
+      yes.disabled = no.disabled = true;
+      try { await call("permission", { id, request_id: e.request_id, allow }); card.querySelector(".apr")?.remove(); card.append(allow ? "Allowed." : "Denied."); }
+      catch (er) { yes.disabled = no.disabled = false; fail(`Couldn't answer: ${er}`); }
+    };
     const yes = h("button.btn", {}, "Approve"), no = h("button.btn-line", {}, "Deny");
     const card = h("div.err", { role: "alert" }, h("b", {}, "It asks: "), e.title || "to continue", h("div.apr", { style: "display:flex;gap:8px;margin-top:6px" }, yes, no));
     yes.onclick = () => done(true, card); no.onclick = () => done(false, card);
@@ -299,6 +303,7 @@ function doItDlg(host) {
     go.disabled = true;
     try {
       if (id) await call("reply", { id, prompt: text }); else id = (await call("start", { agent: pick.value, prompt: text })).id;
+      if (closed) { call("cancel", { id }).catch(() => {}); return; }
       add(text, ".muted"); note.textContent = "Working…"; busy(true); poll();
     } catch (er) { note.textContent = String(er); }
     go.disabled = false;

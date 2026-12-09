@@ -1567,13 +1567,8 @@ impl App {
     /// "Do it for me": one /agent/<op> call to an owned PC's agent (start, events, reply, permission, cancel).
     /// Permission questions come back as events to whoever polls them, so the desktop gets them like the phone does.
     pub fn agent_call(self: &Arc<Self>, ip: String, op: String, body: Value) -> R {
-        if !["start", "events", "reply", "permission", "cancel"].contains(&op.as_str()) {
-            return Err("Unknown agent call.".into());
-        }
-        if self.net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared) {
-            return Err("Not available on a PC shared with you.".into());
-        }
-        let mut body = body;
+        let mut body = agent_body(&op, &body)?;
+        agent_target(self.net.peers(), &ip)?;
         if op == "start" {
             body["device"] = moonlight::hostname().into();
         }
@@ -1663,6 +1658,26 @@ impl App {
             c.insert("toolbar_pos".into(), json!({"x": x, "y": y}));
         });
         Ok(json!({"ok": true}))
+    }
+}
+
+/// Only the fields each /agent op needs, from the UI's body.
+fn agent_body(op: &str, body: &Value) -> Result<Value, String> {
+    let (Some(o), Some(keys)) = (body.as_object(), ["start", "events", "reply", "permission", "cancel"].iter().position(|k| *k == op).map(|i| {
+        [&["agent", "prompt"][..], &["id", "since", "wait_s"], &["id", "prompt"], &["id", "request_id", "allow"], &["id"]][i]
+    })) else {
+        return Err("Unknown agent call.".into());
+    };
+    Ok(Value::Object(o.iter().filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()))
+}
+
+/// Fails closed: `ip` must be an address of a peer we know and own.
+fn agent_target(peers: Result<Vec<crate::net::Peer>, String>, ip: &str) -> Result<(), String> {
+    ip.parse::<std::net::IpAddr>().map_err(|_| "Bad address.".to_string())?;
+    match peers?.iter().find(|p| p.ip == ip) {
+        None => Err("That PC isn't on your network.".into()),
+        Some(p) if p.shared => Err("Not available on a PC shared with you.".into()),
+        Some(_) => Ok(()),
     }
 }
 
@@ -1796,5 +1811,18 @@ mod tests {
         assert_eq!(post(&token, "toolbar_info"), (400, json!({"error": "No stream is running."})));
         assert_eq!(post(&token, "nope").0, 400);
         assert!(!(57980..=58010).contains(&port));
+    }
+
+    #[test]
+    fn agent_call_guards() {
+        let peer = |ip: &str, shared| crate::net::Peer { name: "pc".into(), ip: ip.into(), online: true, direct: None, relay: None, relay_name: None, shared, owner: None };
+        let ps = || Ok(vec![peer("100.1.1.1", false), peer("100.1.1.2", true)]);
+        assert!(agent_target(ps(), "100.1.1.1").is_ok());
+        assert!(agent_target(ps(), "evil.example").is_err());
+        assert!(agent_target(ps(), "100.9.9.9").is_err());
+        assert!(agent_target(ps(), "100.1.1.2").is_err());
+        assert!(agent_target(Err("down".into()), "100.1.1.1").is_err());
+        assert_eq!(agent_body("start", &json!({"agent": "a", "prompt": "p", "device": "x", "junk": 1})).unwrap(), json!({"agent": "a", "prompt": "p"}));
+        assert!(agent_body("start", &json!("s")).is_err() && agent_body("format", &json!({})).is_err());
     }
 }
