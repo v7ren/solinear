@@ -185,7 +185,7 @@ async function loadHosts(force) {
   if (shared.length) box.append(h("h2.shared-h.mono", {}, t("sharedWithYouCaps")));
   for (const host of shared) box.append(hostCard(host));
 }
-const ANDROID_APK = "https://github.com/v7ren/potato-remote-desktop-wrapper/releases/tag/android-build";
+const ANDROID_APK = "https://github.com/v7ren/solinear/releases/tag/android-build";
 function introCard() {
   const kind = kindName();
   // can't be switched on from here (a Mac missing permissions or Sunshine): the page that explains why
