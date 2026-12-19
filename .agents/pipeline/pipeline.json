@@ -29,6 +29,7 @@
     "app/helper/**",
     "app/release-windows.ps1",
     "app/stage-windows.ps1",
+    "app/stage-solclient.ps1",
     ".github/workflows/**",
     "moonlight-patches/**",
     "apollo-patches/**",
@@ -171,6 +172,7 @@
       "paths": [
         "app/release-windows.ps1",
         "app/stage-windows.ps1",
+        "app/stage-solclient.ps1",
         ".github/workflows/mac.yml"
       ],
       "proof": "manual"

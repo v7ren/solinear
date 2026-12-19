@@ -39,6 +39,111 @@
         "app/src-tauri/src/commands.rs: if self.net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared) {",
         "app/src-tauri/src/presence.rs: net.peers().unwrap_or_default().into_iter().filter(|p| p.online && p.name.starts_with(WAKER)).map(|p| p.ip).collect()"
       ]
+    },
+    {
+      "id": "lab-config-muted",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "(?<![A-Za-z])Config ?\\{(?!\\s*$)(?!.*(muted: true|\\.\\.cfg\\b))",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): a Config literal needs `muted: true, volume: Some(0.0)` on the same line (a `..cfg` copy of a checked literal is fine)"
+    },
+    {
+      "id": "lab-volume-zero",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "volume: Some\\((?!0\\.0\\))",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): use `volume: Some(0.0)`"
+    },
+    {
+      "id": "lab-cli-volume-zero",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "\"--volume\"(?!, \"0\")",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): pass `\"--volume\", \"0\"` (and `\"--mute\"`)"
+    },
+    {
+      "id": "lab-play-silent",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "\"play\"(?!.*\"--mute\", \"--volume\", \"0\")",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): a `\"play\"` argument list needs `\"--mute\", \"--volume\", \"0\"` on the same line"
+    },
+    {
+      "id": "lab-session-volume-zero",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "set_session_volume\\((?!0\\.0\\))",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): set_session_volume takes 0.0 only (it is process-wide; nothing is restored)"
+    },
+    {
+      "id": "lab-player-muted",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "\\b(Player::\\w+|AudioOut::new)\\((?!true\\b)",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): a Player or AudioOut constructor's first argument (muted) must be `true`"
+    },
+    {
+      "id": "test-window-hidden",
+      "files": [
+        "client/tests/**/*.rs"
+      ],
+      "pattern": "Window::\\w+\\((?!.*hidden: true)",
+      "message": "a test window must not show on the owner's screen: build it with `hidden: true` (PresentOpts { hidden: true, .. } through Window::with_options); live tests go through slot/Player on the secondary monitor"
+    },
+    {
+      "id": "lab-config-one-line",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "^(?!.*->).*(?<![A-Za-z])Config ?\\{\\s*$",
+      "message": "put the Config literal on one line so the silence rule (lab-config-muted) can see it"
+    },
+    {
+      "id": "lab-no-default-config",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "(?<!\\.\\.)Config::default\\(\\)",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): a bare Config::default() is unmuted at full volume: write the literal with `muted: true, volume: Some(0.0), ..Config::default()`"
+    },
+    {
+      "id": "lab-no-unmute",
+      "files": [
+        "client/tests/**/*.rs",
+        "client/examples/**/*.rs"
+      ],
+      "pattern": "\\bmuted: false\\b|\\.(volume|muted) = ",
+      "message": "lab and test runs must be silent (the owner's PC plays it back as an echo): never switch muted off or assign .volume/.muted after the literal: the Config stays `muted: true, volume: Some(0.0)`"
+    },
+    {
+      "id": "live-test-starts-muted",
+      "files": [
+        "app/src-tauri/src/solclient.rs"
+      ],
+      "pattern": "spawn\\(&exe, &(?!silent\\()",
+      "message": "a live test must start solclient muted or it plays the stream's sound on the owner's speakers: pass the args through silent(...) (adds --mute --volume 0), as live_against_lab_host does"
+    },
+    {
+      "id": "solclient-no-process-wide-state",
+      "files": [
+        "app/src-tauri/src/solclient.rs"
+      ],
+      "pattern": "static [A-Z_a-z0-9]*: *(Atomic|Mutex|OnceLock|RwLock|LazyLock)",
+      "message": "which client a session uses is per session (Session.own in commands.rs), passed as an argument; a process-wide flag lets one Play change another session"
     }
   ]
 }

@@ -85,10 +85,16 @@ pub fn allowed(path: &str, g: &Guest) -> bool {
     }
 }
 
-/// The streaming server's name for a guest's paired device.
-pub fn client_name(login: &str, device: &str) -> String {
+/// What solclient's pairing name ends with (solclient.rs `pairing_name`): it is its own identity, so its pairing must
+/// not carry Moonlight's name, or the host un-pairs one of them on every switch.
+pub const SOLCLIENT_SUFFIX: &str = " solclient";
+
+/// The streaming server's name for a guest's paired device. `solclient`: the pairing came from solclient; the suffix is
+/// added after the cut to 40 characters, so a long device name cannot lose it.
+pub fn client_name(login: &str, device: &str, solclient: bool) -> String {
     let device: String = device.chars().filter(|c| !c.is_control()).take(40).collect();
-    format!("{PREFIX}{} / {}", login.to_lowercase(), if device.trim().is_empty() { "device" } else { device.trim() })
+    let device = if device.trim().is_empty() { "device" } else { device.trim() };
+    format!("{PREFIX}{} / {device}{}", login.to_lowercase(), if solclient { SOLCLIENT_SUFFIX } else { "" })
 }
 
 /// The guest login a paired device name belongs to, None for the owner's own devices.
@@ -247,11 +253,13 @@ mod tests {
 
     #[test]
     fn client_names_round_trip() {
-        let n = client_name("Friend@Y.com", "Pixel 8\n");
+        let n = client_name("Friend@Y.com", "Pixel 8\n", false);
         assert_eq!(n, "guest:friend@y.com / Pixel 8");
         assert_eq!(client_login(&n).as_deref(), Some("friend@y.com"));
         assert_eq!(client_login("Ren's phone"), None);
         assert_eq!(client_login("guest:a@b.c").as_deref(), Some("a@b.c"));
+        let s = client_name("Friend@Y.com", &"x".repeat(60), true);
+        assert!(s.ends_with(" solclient") && s.len() < 80 && client_login(&s).as_deref() == Some("friend@y.com"), "{s}");
     }
 
     #[test]

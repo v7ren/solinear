@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Sat, 19 Dec 2026 15:30:00 +0800
+Subject: [PATCH] Pairing: erase the session once, at the end (the host crashed after a
+ successful pairing)
+
+On success clientpairingsecret() erased the session from map_id_sess and then called
+remove_session(sess) on the erased entry. add_authorized_client() saves the state file in
+between; when the heap gave the freed entry to that save, the second erase hashed a string
+whose pointer was file-path text and the process died with an access violation in
+std::_Hash_bytes (seen in about a quarter of the pairings). Upstream master still has both erases.
+---
+ src/nvhttp.cpp | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index e6df1c0..3f4a8cb 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -635,9 +635,7 @@ namespace nvhttp {
+       named_cert_p->allow_client_commands = true;
+       named_cert_p->always_use_virtual_display = false;
+ 
+-      auto it = map_id_sess.find(client.uniqueID);
+-      map_id_sess.erase(it);
+-
++      // The session is erased once, by remove_session() below: erasing it here left `sess` dangling for that call.
+       add_authorized_client(named_cert_p);
+     } else {
+       tree.put("root.paired", 0);
+-- 
+2.51.1.windows.1
+

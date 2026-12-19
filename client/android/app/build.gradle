@@ -1,0 +1,78 @@
+apply plugin: 'com.android.application'
+
+def out = 'E:/solinear-build/solclient-android'
+def shellOnly = project.hasProperty('shellOnly')
+def abis = ['arm64-v8a', 'x86_64']
+
+android {
+    namespace 'com.solinear.client.solclient'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.solinear.client.solclient'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1-experimental'
+        ndk { abiFilters(*abis) }
+    }
+
+    // Debug signing only: a keystore the build makes itself, outside the repo. No release key is ever read.
+    signingConfigs {
+        debug {
+            storeFile file("$out/debug.keystore")
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+    sourceSets {
+        main.jniLibs.srcDir "$out/jniLibs"
+    }
+    lint {
+        abortOnError false
+    }
+}
+
+tasks.register('makeDebugKeystore') {
+    def ks = file("$out/debug.keystore")
+    onlyIf { !ks.exists() }
+    doLast {
+        ks.parentFile.mkdirs()
+        def r = new ProcessBuilder('keytool', '-genkeypair', '-keystore', ks.path, '-storepass', 'android', '-keypass', 'android',
+                '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+                '-dname', 'CN=solclient debug,O=Android Debug,C=US').redirectErrorStream(true).start()
+        def text = r.inputStream.text
+        if (r.waitFor() != 0) throw new GradleException('keytool failed: ' + text)
+    }
+}
+
+tasks.register('checkNativeLibraries') {
+    doLast {
+        if (shellOnly) return
+        def missing = abis.findAll { !file("$out/jniLibs/$it/libsolclient.so").exists() }
+        if (missing) {
+            throw new GradleException("No libsolclient.so for ${missing.join(', ')} in $out/jniLibs. Build the Rust library first (client/android/build.ps1); an APK without it is never made. " +
+                    "(-PshellOnly builds a Java-only test APK named shell-only-NOT-FOR-INSTALL.apk.)")
+        }
+    }
+}
+
+// The shell-only build must not look like a real one: its APK is copied to a name that says so.
+tasks.register('markShellOnly') {
+    onlyIf { shellOnly }
+    doLast {
+        def apk = file("${layout.buildDirectory.get()}/outputs/apk/debug/app-debug.apk")
+        java.nio.file.Files.copy(apk.toPath(), file("$out/shell-only-NOT-FOR-INSTALL.apk").toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+afterEvaluate {
+    preBuild.dependsOn makeDebugKeystore, checkNativeLibraries
+    assembleDebug.finalizedBy markShellOnly
+}

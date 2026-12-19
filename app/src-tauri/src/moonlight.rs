@@ -6,6 +6,7 @@ use crate::net::Net;
 use crate::screens::Screen;
 use crate::store::{self, Cfg, MAC};
 use crate::quality;
+use crate::solclient;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::io::{BufRead, Write};
@@ -71,7 +72,7 @@ pub fn only_given_addresses(ini: &str) -> String {
     out.join("\n") + "\n"
 }
 
-fn addr(ip: &str) -> String {
+pub(crate) fn addr(ip: &str) -> String {
     if ip.contains(':') { format!("[{ip}]:{BASE_PORT}") } else { format!("{ip}:{BASE_PORT}") }
 }
 
@@ -128,9 +129,16 @@ pub fn agent_info(net: &dyn Net, ip: &str) -> Option<Value> {
 }
 
 // --- pairing ------------------------------------------------------------------------------------------------
-pub fn is_paired(addr: &str) -> bool {
+/// What the host's 403 on `/pair` becomes: final, Moonlight would get the same answer.
+pub const DIFFERENT_ACCOUNT: &str = "That PC belongs to a different account.";
+
+/// `own`: this connection uses solclient (decided once per Play, see commands.rs `Session::own`), else Moonlight.
+pub fn is_paired(addr: &str, own: bool) -> bool {
     // moonlight's pair/stream always exit 0; `list` is the only honest check
-    let mut c = command(&list_args(addr));
+    let mut c = match own.then(|| solclient::exe(&store::load())).flatten() {
+        Some(e) => solclient::command(&e, &["apps".into(), self::addr(addr)]), // its exit code is honest too
+        None => command(&list_args(addr)),
+    };
     let Ok(mut child) = store::quiet(&mut c).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
     let end = Instant::now() + Duration::from_secs(40);
     while Instant::now() < end {
@@ -176,7 +184,10 @@ pub fn match_keys(net: &dyn Net, ip: &str, addr: &str, on: bool, shared: bool) {
     } // older host without /keys: stream without the remap
 }
 
-pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
+pub fn pair(net: &dyn Net, ip: &str, addr: &str, own: bool) -> Result<bool, String> {
+    if let Some(e) = own.then(|| solclient::exe(&store::load())).flatten() {
+        return solclient::pair(net, ip, addr, &e);
+    }
     let pin = format!("{:04}", rand::random::<u32>() % 10_000);
     // No /cancel up front: on a Windows host it restarts the streaming server (~15 s on every first connect).
     // A stale pairing is cleared after a failed try instead (below), so the next try works.
@@ -210,7 +221,7 @@ pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
         match agent_post(net, ip, "/pair", json!({"pin": pin, "name": hostname()})) {
             Ok((200, v)) => ok = v["status"] == true,
             Ok((403, _)) => {
-                res = Err("That PC belongs to a different account.".to_string());
+                res = Err(DIFFERENT_ACCOUNT.to_string());
                 break;
             }
             _ => {}
@@ -226,7 +237,7 @@ pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
     }
     let _ = child.kill();
     res?;
-    if is_paired(addr) {
+    if is_paired(addr, false) {
         return Ok(true);
     }
     std::thread::sleep(Duration::from_millis(100)); // let the reader catch Moonlight's last line
@@ -298,13 +309,19 @@ pub fn default_opts(cfg: &Cfg, screen: Option<&Screen>) -> Opts {
 
 /// Our patched Moonlight's control channel (moonlight-patches/): commands on its stdin, status on its stdout.
 pub struct Ctl {
-    stdin: ChildStdin,
-    connected: Arc<(Mutex<bool>, Condvar)>,
+    pub(crate) stdin: Option<ChildStdin>, // None: the experimental client (solclient.rs), which has no control channel
+    pub(crate) connected: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Ctl {
+    /// A patched Moonlight (has a control channel); false for solclient.
+    pub fn piped(&self) -> bool {
+        self.stdin.is_some()
+    }
+
     pub fn send(&mut self, line: &str) -> Result<(), String> {
-        writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush()).map_err(|e| format!("The stream isn't answering: {e}"))
+        let Some(stdin) = self.stdin.as_mut() else { return Err("The experimental client can't do that yet.".into()) };
+        writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| format!("The stream isn't answering: {e}"))
     }
 
     /// Set once the stream is up (Moonlight's "connected" line).
@@ -336,9 +353,12 @@ pub fn ctl_command(key: &str) -> Option<String> {
 /// Gets each status line of a patched Moonlight's stream (see moonlight-patches/README.md).
 pub type OnLine = Arc<dyn Fn(&str) + Send + Sync>;
 
-pub fn stream(addr: &str, o: &Opts, direct: bool, on_line: OnLine) -> std::io::Result<(Child, Option<Ctl>)> {
+pub fn stream(addr: &str, o: &Opts, direct: bool, own: bool, on_line: OnLine) -> std::io::Result<(Child, Option<Ctl>)> {
     let cfg = store::load(); // read per stream, so Advanced changes apply on the next connect or toolbar reconnect
     let kbps = quality::adv_bitrate(&cfg, direct).unwrap_or_else(|| quality::bitrate_kbps(o.size.0, o.size.1, o.fps, direct, &o.quality));
+    if let Some(e) = own.then(|| solclient::exe(&cfg)).flatten() {
+        return solclient::stream(&e, &self::addr(addr), o, kbps, &cfg, on_line);
+    }
     let mut flags = quality::flags(o.size.0, o.size.1, o.fps, kbps, &o.display_mode, o.reverse_scroll, o.hdr);
     quality::adv_flags(&mut flags, &cfg);
     let mut c = command(&stream_args(addr, flags));
@@ -369,7 +389,7 @@ pub fn stream(addr: &str, o: &Opts, direct: bool, on_line: OnLine) -> std::io::R
             on_line(&line);
         }
     });
-    Ok((child, Some(Ctl { stdin, connected })))
+    Ok((child, Some(Ctl { stdin: Some(stdin), connected })))
 }
 
 /// True once the stream started by now (`since`) shows video, per Moonlight's log in our folder.

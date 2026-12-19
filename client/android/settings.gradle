@@ -1,0 +1,2 @@
+rootProject.name = 'solclient-android'
+include ':app'

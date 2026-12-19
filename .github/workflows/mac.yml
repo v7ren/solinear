@@ -44,10 +44,13 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: write  # publishes the "mac-build" / "mac-beta" release the app updates from
-    env:
-      SOLINEAR_BUILD: ${{ github.run_number }}  # the app's build number (updater.rs)
     steps:
       - uses: actions/checkout@v4
+
+      - name: Build number (none on lab/* branches, so those builds never update themselves)
+        run: |
+          # updater.rs: a build without a number never updates itself. An expression can't make it empty ('' is falsy), so a step does
+          if [[ "$GITHUB_REF" == refs/heads/lab/* ]]; then echo "SOLINEAR_BUILD=" >> "$GITHUB_ENV"; else echo "SOLINEAR_BUILD=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"; fi
 
       - uses: actions/setup-go@v5
         with:
@@ -68,11 +71,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app/src-tauri
+          workspaces: |
+            app/src-tauri
+            client
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: solclient, the experimental client (universal)
+        working-directory: client
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"  # as solclient.yml
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create -output solclient-universal target/aarch64-apple-darwin/release/solclient target/x86_64-apple-darwin/release/solclient
 
       - name: Tests
         working-directory: app/src-tauri
@@ -86,15 +100,21 @@ jobs:
         with:
           name: Moonlight-mac
 
-      - name: Add the helper and Moonlight, sign ad hoc
+      - name: Add the helper, solclient and Moonlight, sign ad hoc
         run: |
           APP=app/src-tauri/target/universal-apple-darwin/release/bundle/macos/Solinear.app
           cp app/helper/solinear-net "$APP/Contents/MacOS/solinear-net"  # found next to the app's binary
+          cp client/solclient-universal "$APP/Contents/MacOS/solclient"  # solclient.rs looks next to the app's binary
           ditto -x -k Moonlight-mac.zip "$APP/Contents/Resources/"        # moonlight.rs looks here first
+          codesign --force --sign - "$APP/Contents/MacOS/solclient"       # signed on its own first, then as part of the app
           codesign --force --deep --sign - "$APP"
+          lipo -archs "$APP/Contents/MacOS/solclient"
+          codesign -dv "$APP/Contents/MacOS/solclient" 2>&1
+          test -x "$APP/Contents/MacOS/solclient"
           ditto -c -k --keepParent "$APP" Solinear-mac.zip
 
       - name: Sign the update file
+        if: "!startsWith(github.ref, 'refs/heads/lab/')"  # a lab build never carries the update signature
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}  # base64 private key from `solinear sign --new`; set by the owner
         run: |
@@ -110,7 +130,7 @@ jobs:
           path: Solinear-mac.zip
 
       - name: Publish for the app's updater
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/lab/')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name == 'beta' && 'mac-beta' || 'mac-build' }}

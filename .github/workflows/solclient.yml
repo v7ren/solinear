@@ -1,0 +1,82 @@
+name: solclient (own client)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["lab/**"]
+    paths: ["client/**", ".github/workflows/solclient.yml"]
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          # Built on the Apple-silicon runner (GitHub retired its Intel ones), so this one is built and linked but not tested.
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - name: Target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Test (unit tests and tests/mac_smoke.rs; ignored tests stay ignored)
+        if: matrix.arch == 'arm64'
+        run: cargo test --release --locked --target ${{ matrix.target }} -- --nocapture
+      - name: Linked libraries
+        run: otool -L target/${{ matrix.target }}/release/solclient
+      - name: Ad-hoc sign
+        run: codesign -s - target/${{ matrix.target }}/release/solclient
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/solclient dist/
+          cat > dist/README.txt <<'EOF'
+          solclient for macOS (${{ matrix.arch }}), ad-hoc signed, never run on a real screen before this build.
+          A file downloaded from a browser carries the quarantine attribute; remove it first:
+            xattr -d com.apple.quarantine ./solclient
+            chmod +x ./solclient
+          Then:
+            ./solclient pair <host>
+            ./solclient play <host> Desktop --mute
+          State is kept in ~/Library/Application Support/solclient (or SOLCLIENT_HOME).
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solclient-macos-${{ matrix.arch }}
+          path: client/dist/
+          retention-days: 14
+      # Last, so a new lint in a newer toolchain still fails the job but does not hide the build.
+      - name: Lint
+        if: always()
+        run: cargo clippy --target ${{ matrix.target }} --lib --bins -- -D warnings
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test (the non-ignored suite is silent and its window hidden)
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solclient-windows-x64
+          path: client/target/release/solclient.exe
+          retention-days: 14

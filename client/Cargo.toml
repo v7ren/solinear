@@ -1,0 +1,79 @@
+[package]
+name = "solclient"
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace]
+
+[lib]
+name = "solclient"
+
+[[bin]]
+name = "solclient"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+hex = "0.4.3"
+quick-xml = "0.37"
+rand = "0.8"
+rcgen = "0.14.12"
+rsa = { version = "0.9", features = ["sha2"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rusty_enet = "0.4.1"
+sha2 = "0.10"
+x509-cert = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-numerics = "0.2"
+windows = { version = "0.61", features = [
+    "Foundation_Collections",
+    "Gaming_Input",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Networking_WinSock",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSCursor", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSGraphics", "NSRunningApplication", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-foundation = "0.3.2"
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CATextLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
+
+[dev-dependencies]
+rand_chacha = "0.3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+ndk = { version = "0.9.0", features = ["media", "audio", "api-level-26"] }

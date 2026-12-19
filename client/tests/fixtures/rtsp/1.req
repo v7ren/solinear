@@ -1,0 +1,7 @@
+DESCRIBE rtsp://127.0.0.1:64010 RTSP/1.0
+CSeq: 2
+X-GS-ClientVersion: 14
+Host: 127.0.0.1:64010
+Accept: application/sdp
+If-Modified-Since: Thu, 01 Jan 1970 00:00:00 GMT
+

@@ -2,7 +2,7 @@
 (() => {
   const listeners = {};
   let st = { signed_in: false, account: "you@example.com", device_name: "Laptop", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
-  let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false, privacy_blackout: false, privacy_lock: false, notify_connect: true, beta_updates: false, language: localStorage.getItem("lang") || "", theme: localStorage.getItem("theme") || "" };
+  let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false, privacy_blackout: false, privacy_lock: false, notify_connect: true, beta_updates: false, experimental_solclient: false, language: localStorage.getItem("lang") || "", theme: localStorage.getItem("theme") || "" };
   const hosts = [
     { name: "Gaming-PC", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, path: "Direct · 12 ms", sleep: 1, this_device: true, share: 1,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
@@ -72,6 +72,7 @@
     set_theme: ({ theme }) => (settings = { ...settings, theme }),
     wallpaper: ({ ip }) => (walls[ip] ? { id: hosts.find((x) => x.ip === ip)?.wallpaper, url: walls[ip] } : null),
     set_beta_updates: ({ enabled }) => (settings = { ...settings, beta_updates: enabled }),
+    set_experimental_client: ({ on }) => (settings = { ...settings, experimental_solclient: on }),
     ai_setup: () => ({ claude: !q.has("noclaude"), config: "{}" }),
     ai_add_claude: async () => { await wait(600); return { new: true }; },
     open_link: () => ({ ok: true }),

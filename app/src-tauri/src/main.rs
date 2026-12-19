@@ -27,6 +27,7 @@ mod presence;
 mod privacy;
 mod quality;
 mod screens;
+mod solclient;
 mod store;
 mod tray;
 mod updater;
@@ -104,7 +105,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state, sign_in, switch_account, set_hosting, hosts, wake, host_action, agent_call, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
-            update_check, update_install, update_progress, set_ai, ai_setup, ai_add_claude, set_agent_mode, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, activity, guest_add, guest_remove, guest_answer, guest_end, pair_code_set, pair_code_password, pair_code_new, pair_code_link, pair_invite, pair_connect, choose_inbox, set_open_links, set_beta_updates, set_language, set_theme, wallpaper, send_files, pick_and_send, allow, diagnostics, presence::connect_close
+            update_check, update_install, update_progress, set_ai, ai_setup, ai_add_claude, set_agent_mode, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, activity, guest_add, guest_remove, guest_answer, guest_end, pair_code_set, pair_code_password, pair_code_new, pair_code_link, pair_invite, pair_connect, choose_inbox, set_open_links, set_beta_updates, set_experimental_client, set_language, set_theme, wallpaper, send_files, pick_and_send, allow, diagnostics, presence::connect_close
         ])
         .build(context())
         .expect("failed to build Solinear")

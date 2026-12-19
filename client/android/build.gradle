@@ -1,0 +1,18 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.4.0'
+    }
+}
+
+// Nothing is built inside the repo.
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    layout.buildDirectory = file('E:/solinear-build/solclient-android/gradle-build/' + project.name)
+}

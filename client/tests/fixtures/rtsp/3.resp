@@ -1,0 +1,6 @@
+RTSP/1.0 200 OK
+CSeq: 4
+Session: DEADBEEFCAFE;timeout = 90
+Transport: server_port=63998
+X-SS-Ping-Payload: 737764EA14E7FAF1
+

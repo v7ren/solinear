@@ -90,7 +90,7 @@ flowchart LR
 
 1. Download `Solinear-mac.zip` from the [latest release](../../releases/latest), unzip it and drag Solinear into Applications. It updates itself from the [mac-build release](../../releases/tag/mac-build).
 2. To stream **from** this Mac, also install Sunshine: `brew install lizardbyte/homebrew/sunshine`.
-3. Open Solinear, sign in, and allow **Screen Recording** and **Accessibility** when macOS asks. Solinear re-asks by itself after an update if macOS forgot them.
+3. Open Solinear, sign in, and allow **Screen Recording** and **Accessibility** when macOS asks. Solinear re-asks by itself after an update if macOS forgot them. A build that is not signed with a Developer ID (lab and experimental builds are signed ad hoc) loses its Screen Recording and Accessibility grants on every new build or update, so grant them again in System Settings; signing with a Developer ID would keep them.
 
 ### Android
 

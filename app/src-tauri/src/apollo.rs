@@ -737,6 +737,25 @@ mod tests {
     }
 
     #[test]
+    fn solclient_and_moonlight_never_unpair_each_other() {
+        use crate::guests::{client_name, Guest, Perms};
+        let guest = Guest { login: "a@y.com".into(), name: "a".into(), perms: Perms { input: false, clipboard: false, files: false }, expires: None, ask: true };
+        let c = |n: &str, u: &str| json!({"name": n, "uuid": u});
+        // a guest's two pairings, from one computer
+        let (m, s) = (client_name("a@y.com", "Pixel", false), client_name("a@y.com", "Pixel", true));
+        assert_ne!(m.to_lowercase(), s.to_lowercase());
+        assert!(stale_duplicates(&[c(&m, "m"), c(&s, "s")]).is_empty());
+        assert!(stale_duplicates(&[c(&s, "s"), c(&m, "m")]).is_empty());
+        for n in [&m, &s] {
+            assert_eq!(want_perm(n, std::slice::from_ref(&guest), 0), Some(0x0700_0000), "{n}"); // the guest's picks, both
+        }
+        // an owner's devices
+        let (m, s) = ("Pixel", "Pixel solclient");
+        assert!(stale_duplicates(&[c(m, "m"), c(s, "s")]).is_empty());
+        assert_eq!((want_perm(m, &[], 0), want_perm(s, &[], 0)), (Some(PERM_ALL), Some(PERM_ALL)));
+    }
+
+    #[test]
     fn stale_duplicates_keep_the_newest_of_each_name() {
         let c = |n: &str, u: &str| json!({"name": n, "uuid": u});
         let list = [c("Ren", "a"), c("Mac", "m"), c("Ren (2)", "b"), c("REN", "c"), c("Ren (x)", "x")];
