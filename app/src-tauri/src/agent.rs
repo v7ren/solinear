@@ -383,7 +383,10 @@ impl Agent {
         if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
             return err(400, "bad pin");
         }
-        let name = guests::client_name(&g.login, device); // the server's name for this device: its permissions follow it
+        // the server's name for this device: its permissions follow it. The device name is the tailnet's, the same for
+        // both clients on one computer: solclient says so in the pairing name it sends, which keeps the two apart.
+        let solclient = body["name"].as_str().is_some_and(|n| n.trim_end().ends_with(guests::SOLCLIENT_SUFFIX));
+        let name = guests::client_name(&g.login, device, solclient);
         let ok = self.hooks.submit(pin, &name, peer);
         if ok {
             self.hooks.paired(&name);
@@ -904,6 +907,17 @@ mod tests {
         for (path, body) in EVERYTHING {
             assert_eq!(t.post(path, serde_json::from_str(body).unwrap()).0, 200, "{path}");
         }
+    }
+
+    #[test]
+    fn a_guests_solclient_pairing_gets_its_own_name() {
+        let t = T::new();
+        guest_of(&t, false, false);
+        t.fake.admitted.store(true, Ordering::SeqCst);
+        assert_eq!(t.post("/pair", json!({"pin": "0420", "name": "x solclient"})).0, 200);
+        assert_eq!(t.post("/pair", json!({"pin": "0421", "name": "x"})).0, 200);
+        assert_eq!(t.post("/pair", json!({"pin": "0422"})).0, 200);
+        assert_eq!(t.log(), ["pin:0420:guest:friend@y.com / device solclient", "pin:0421:guest:friend@y.com / device", "pin:0422:guest:friend@y.com / device"]);
     }
 
     #[test]

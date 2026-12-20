@@ -140,7 +140,9 @@ const setGaming = (on) => {
   if (tipFor === "gameBtn") showTip("gameBtn");
 };
 setGaming(false);
-$("gameBtn").onclick = () => { setGaming(!gaming); call("toolbar_combo", { key: "m" }); };
+// a refused toggle (the experimental client, a stream that isn't answering) flips the button back
+// (each refusal undoes one flip, so two quick refused clicks end where they started)
+$("gameBtn").onclick = () => { setGaming(!gaming); invoke("toolbar_combo", { key: "m" }).catch((e) => { console.error("toolbar_combo", e); setGaming(!gaming); }); };
 listen("gaming-mode", (e) => setGaming(!!e.payload));
 
 // Screen 1 | 2 on the pill (only when the host has more than one)

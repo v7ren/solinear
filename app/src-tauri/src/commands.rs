@@ -15,6 +15,7 @@ use crate::net::{Net, Status};
 use crate::screens::{self, Screen};
 use crate::store::{self, Cfg, MAC};
 use crate::quality;
+use crate::solclient;
 use serde_json::{json, Value};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,6 +49,47 @@ struct Session {
     shared: bool,
     /// the stream was stopped on purpose and is about to be started again: the watcher leaves it alone
     busy: bool,
+    /// the watcher killed a still-running solclient and its host session is not yet ended: a Disconnect landing in
+    /// that gap must send the quit (the child already looks exited)
+    quit_pending: bool,
+    /// solclient said "stream ended": its window is closed and the stream stopped, it only finishes the host's quit now
+    ended: bool,
+    /// solclient said "session started": the host runs our session, so a client we kill must be followed by a quit
+    launched: bool,
+    /// this connection uses solclient. Decided once per Play; a fallback to Moonlight clears it, for this session only
+    own: bool,
+}
+
+/// Moonlight is paired, or pairs now (the watcher's fallback).
+fn moonlight_pairing(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
+    if moonlight::is_paired(addr, false) { Ok(true) } else { moonlight::pair(net, ip, addr, false) }
+}
+
+/// solclient's own quit of the host's session (nothing when it is not set up).
+fn quit_own(target: &str) {
+    if let Some(e) = solclient::exe(&store::load()) {
+        solclient::quit(&e, target);
+    }
+}
+
+const DISCONNECT_FIRST: &str = "Disconnect first.";
+
+/// The client choice (the Settings switch) must not flip under a stream, or while a Play is choosing it.
+fn switch_blocked(session: bool, connecting: u64) -> bool {
+    session || connecting > 0
+}
+
+fn moonlight_failed(reason: &str) -> String {
+    format!("Couldn't start Moonlight either: {reason}")
+}
+
+/// One running Play in `App::connecting`.
+struct Busy<'a>(&'a AtomicU64);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 pub struct App {
@@ -86,6 +128,13 @@ pub struct App {
     server_started: AtomicBool,
     /// offline peers probed in vain: (failures in a row, when last) — hosts() asks them less and less often
     probes: Mutex<std::collections::HashMap<String, (u32, Instant)>>,
+    /// held by Disconnect from the first kill to the last net.disconnect: a Play waits for it before it connects, so
+    /// the end of the old stream (a solclient quit takes up to 5 s) never tears down the new one's forwarder
+    ending: Mutex<()>,
+    /// solclient: the hosts whose last session is still being ended in the background; only a Play to one of them waits
+    ending_hosts: Arc<solclient::Ending>,
+    /// Plays running right now: the client switch (set_experimental_client) is refused meanwhile
+    connecting: AtomicU64,
 }
 
 /// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
@@ -454,7 +503,11 @@ fn notice_due(last: &mut Option<Instant>, now: Instant) -> bool {
 
 impl App {
     pub fn new(net: Arc<dyn Net>) -> Arc<App> {
-        let cfg = store::load();
+        Self::with_cfg(net, store::load())
+    }
+
+    /// `new` with the settings given (tests never read or write the owner's real config).
+    fn with_cfg(net: Arc<dyn Net>, cfg: Cfg) -> Arc<App> {
         let approver = cfg.get("approver").and_then(|a| Some(Approver { pubkey: a["pubkey"].as_str()?.into(), device: a["device"].as_str()?.into() }));
         let approvals = Arc::new(Approvals::new(cfg.get("approve_ask").and_then(Value::as_bool).unwrap_or(false), approver));
         Arc::new(App {
@@ -480,6 +533,9 @@ impl App {
             wallpaper_busy: AtomicBool::new(false),
             server_started: AtomicBool::new(false),
             probes: Default::default(),
+            ending: Default::default(),
+            ending_hosts: Default::default(),
+            connecting: Default::default(),
         })
     }
 
@@ -810,6 +866,14 @@ impl App {
         }
         let mut g = self.session.lock().unwrap();
         let Some(s) = g.as_mut().filter(|s| s.id == id) else { return };
+        if line == "ended" {
+            s.ended = true; // the watcher takes it from here (watch_session)
+            return;
+        }
+        if line == "launched" {
+            s.launched = true;
+            return;
+        }
         if let Some(stage) = line.strip_prefix("stage ") {
             let text = moonlight::stage_text(stage);
             s.stage = Some(if s.tries > 0 { format!("Reconnecting ({}/{}) · {text}", s.tries, moonlight::RECONNECTS) } else { text.into() });
@@ -1363,6 +1427,7 @@ impl App {
                   "privacy_blackout": b("privacy_blackout", false), "privacy_lock": b("privacy_lock", false),
                   "notify_connect": b("notify_connect", true), "language": s("language", ""), "theme": s("theme", ""), "open_links": b("open_links", false),
                   "beta_updates": b("beta_updates", false),
+                  "experimental_solclient": solclient::on(&c),
                   "inbox": files::inbox(&c).to_string_lossy()}))
     }
 
@@ -1400,6 +1465,17 @@ impl App {
     pub fn set_beta_updates(self: &Arc<Self>, enabled: bool) -> R {
         self.save_cfg(|c| {
             c.insert("beta_updates".into(), enabled.into());
+        });
+        self.settings()
+    }
+
+    /// "Experimental: use Solinear's own client (solclient) instead of Moonlight". Not while a stream runs.
+    pub fn set_experimental_client(self: &Arc<Self>, on: bool) -> R {
+        if switch_blocked(self.session.lock().unwrap().is_some(), self.connecting.load(Ordering::SeqCst)) {
+            return Err(DISCONNECT_FIRST.into());
+        }
+        self.save_cfg(|c| {
+            c.insert("experimental_solclient".into(), on.into());
         });
         self.settings()
     }
@@ -1635,6 +1711,13 @@ impl App {
 
     pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>, run: Option<u64>) -> R {
         crate::diag::begin();
+        drop(self.ending.lock().unwrap_or_else(std::sync::PoisonError::into_inner)); // a Disconnect still ending the old stream finishes first
+        if self.ending_hosts.pending() {
+            self.stage(&ip, run, "Ending the previous session…"); // solclient's quit takes ~11 s; one forwarder serves every host, so all Plays wait
+            self.ending_hosts.wait(solclient::QUIT_LIMIT + Duration::from_secs(4));
+        }
+        self.connecting.fetch_add(1, Ordering::SeqCst);
+        let _busy = Busy(&self.connecting); // counts down even if play_inner panics
         let r = self.play_inner(ip, &name, screen, run);
         crate::diag::record(&name, &match &r {
             Ok(v) if v["ok"] == false => v["error"].as_str().unwrap_or("failed").to_string(),
@@ -1648,6 +1731,14 @@ impl App {
         let net = &*self.net;
         let cancels = self.cancels.load(Ordering::SeqCst);
         let cancelled = || self.cancelled_since(cancels, run);
+        // solclient or Moonlight for this one connection; a fallback clears it for this connection only
+        let mut own = {
+            let (own, note) = solclient::choose(&self.cfg.lock().unwrap());
+            if let Some(m) = note {
+                self.toast(&m);
+            }
+            own
+        };
         let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
         self.stage(&ip, run, "Checking the PC is hosting");
         // 15 s: a cold relayed path can take several seconds to its first answer
@@ -1689,18 +1780,35 @@ impl App {
         if cancelled() {
             return Self::cancelled();
         }
-        self.stage(&ip, run, "Checking this device is paired");
-        let asked = Instant::now();
-        // once more after a quick no: a hiccup is not "unpaired"
-        if !moonlight::is_paired(&addr) && (asked.elapsed() > Duration::from_secs(15) || !moonlight::is_paired(&addr)) {
+        // twice at most: solclient that cannot pair hands this one connection to Moonlight (the second turn)
+        for _ in 0..2 {
+            self.stage(&ip, run, "Checking this device is paired");
+            let asked = Instant::now();
+            // once more after a quick no: a hiccup is not "unpaired"
+            if moonlight::is_paired(&addr, own) || (asked.elapsed() <= Duration::from_secs(15) && moonlight::is_paired(&addr, own)) {
+                break;
+            }
             if cancelled() {
                 return Self::cancelled();
             }
             self.stage(&ip, run, "Pairing with the PC");
-            match moonlight::pair(net, &ip, &addr) {
-                Ok(true) => {}
-                Ok(false) => return Self::fail("Couldn't pair with that PC. Is Solinear open on it?"),
-                Err(e) => return Self::fail(&e),
+            let res = moonlight::pair(net, &ip, &addr, own);
+            match solclient::after_pairing(own, &res) {
+                solclient::AfterPairing::Go => break,
+                solclient::AfterPairing::Fail => {
+                    return match res {
+                        Err(e) => Self::fail(&e),
+                        _ => Self::fail("Couldn't pair with that PC. Is Solinear open on it?"),
+                    };
+                }
+                solclient::AfterPairing::FallBack => {}
+            }
+            own = false;
+            self.toast(&solclient::fallback_message(&res.err().unwrap_or_else(|| "it could not pair".into())));
+            // the failed pairing's /cancel may have restarted the host's server
+            std::thread::sleep(Duration::from_secs(1));
+            if !moonlight::wait_for_server(&addr, Duration::from_secs(20)) {
+                return Self::fail("That PC's streaming server isn't answering. Is Solinear open on it?");
             }
         }
         if cancelled() {
@@ -1718,11 +1826,16 @@ impl App {
             .and_then(|c| screens.iter().position(|s| s.id == c.id)).filter(|n| *n < 12);
         if let (Some(_), Some(c)) = (&screen, chosen.as_ref().filter(|c| !screens::live_only(&c.id))) {
             self.stage(&ip, run, "Switching screens");
-            if let Ok((200, v)) = moonlight::agent_post(net, &ip, "/screen", json!({"id": c.id})) {
-                if v["restarted"] == true {
-                    std::thread::sleep(Duration::from_secs(1));
-                    moonlight::wait_for_server(&addr, Duration::from_secs(20));
+            // a POST that failed or timed out may still have restarted the host: wait for a real answer in every case
+            let settled = matches!(moonlight::agent_post(net, &ip, "/screen", json!({"id": c.id})), Ok((200, v)) if v["restarted"] != true);
+            if !settled {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if !settled && !moonlight::wait_for_serverinfo(&addr, Duration::from_secs(30), &cancelled) {
+                if cancelled() {
+                    return Self::cancelled();
                 }
+                return Self::fail("That PC's streaming server isn't answering after the screen switch. Try again in a moment.");
             }
         }
         let mut opts = moonlight::default_opts(&cfg, chosen.as_ref());
@@ -1751,13 +1864,13 @@ impl App {
         self.stage(&ip, run, "Opening the stream");
         let started = std::time::SystemTime::now();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let (child, ctl) = moonlight::stream(&addr, &opts, direct, self.line_handler(id)).map_err(err)?;
+        let (child, ctl) = moonlight::stream(&addr, &opts, direct, own, self.line_handler(id)).map_err(err)?;
         let in_stream_toolbar = ctl.is_some();
         *slot = Some(Session {
             id, ip, addr, name: name.to_string(), os: info["os"].as_str().unwrap_or("windows").into(), screens,
             current_screen: chosen.map(|c| c.id).unwrap_or_default(), opts, child, ctl,
             stage: in_stream_toolbar.then(|| "Opening the stream".to_string()),
-            gaming: false, errored: false, tries: 0, streamed: false, shared, busy: false,
+            gaming: false, errored: false, tries: 0, streamed: false, shared, busy: false, quit_pending: false, ended: false, launched: false, own,
         });
         drop(slot);
         if let Some(n) = live {
@@ -1794,7 +1907,8 @@ impl App {
                 }
             });
         }
-        let in_stream = MAC && self.session.lock().unwrap().as_ref().is_some_and(|s| s.id == id && s.ctl.is_some());
+        // solclient has no in-stream toolbar on the Mac: it gets the floating one
+        let in_stream = MAC && self.session.lock().unwrap().as_ref().is_some_and(|s| s.id == id && s.ctl.as_ref().is_some_and(|c| c.piped()));
         if !in_stream {
             self.spawn_overlay(false); // the floating toolbar window (and a stock Moonlight's only one)
         }
@@ -1803,13 +1917,109 @@ impl App {
             self.clip_loop(id, ip);
         }
         let app = self.clone();
-        std::thread::spawn(move || loop {
+        let opened = Instant::now();
+        std::thread::spawn(move || {
+            let a = app.clone();
+            app.watch_session(id, opened, &moonlight_pairing, &quit_own, &|s, path| a.respawn(s, path, false));
+        });
+        self.emit("session-changed", ());
+        self.sync_tray_session();
+        Ok(json!({"ok": true, "error": null}))
+    }
+
+    /// Watches stream `id` once a second until the session ends: a solclient that never shows a picture hands the
+    /// connection to Moonlight (`pair` makes sure Moonlight is paired); a stream that ended is reconnected or the session closed.
+    /// `quit` ends solclient's host session first (killing it leaves that running); `start` starts Moonlight's stream.
+    fn watch_session(self: &Arc<Self>, id: u64, opened: Instant, pair: &dyn Fn(&dyn Net, &str, &str) -> Result<bool, String>,
+                     quit: &dyn Fn(&str), start: &dyn Fn(&mut Session, (bool, Option<f64>)) -> Result<(), String>) {
+        let app = self;
+        loop {
             std::thread::sleep(Duration::from_secs(1));
             let mut g = app.session.lock().unwrap();
             let Some(s) = g.as_mut().filter(|s| s.id == id) else { break };
-            if s.busy || s.child.try_wait().ok().flatten().is_none() {
+            if s.busy {
                 continue;
             }
+            if s.own && s.ended {
+                // the window is closed and the stream stopped: back to the device list now; the client finishes the host's quit by itself
+                let Some(old) = g.take() else { break };
+                app.end_in_background(move || solclient::reap(old.child, solclient::QUIT_LIMIT));
+                drop(g);
+                app.session_over();
+                break;
+            }
+            let exit = s.child.try_wait().ok().flatten();
+            if solclient::watch(s.own, s.streamed, exit.map(|e| e.success()), opened.elapsed()) == solclient::Watch::FallBack {
+                // solclient never showed a picture: this connection goes to Moonlight
+                let was_running = exit.is_none() && s.launched; // a client that never started the host's session leaves nothing to quit
+                s.quit_pending = was_running;
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+                s.busy = true; // like toolbar_switch_screen: the lock is free while Moonlight pairs
+                s.errored = false;
+                let (ip, addr) = (s.ip.clone(), s.addr.clone());
+                drop(g);
+                app.toast(&solclient::fallback_message("it showed no picture"));
+                if was_running {
+                    // only a client we killed: one that exited by itself has already ended its host session (it quits on every way out)
+                    {
+                        let _ending = app.ending_hosts.begin(); // a Play the user starts meanwhile waits; Moonlight starts below, after the quit
+                        if app.session_is(id) {
+                            app.toast("Ending the previous session…"); // the host takes ~11 s: say why nothing happens yet
+                            quit(&moonlight::addr(&addr)); // bounded; its error is of no use here
+                        }
+                        if let Some(s) = app.session.lock().unwrap().as_mut().filter(|s| s.id == id) {
+                            s.quit_pending = false; // done: a Disconnect after this must not quit again
+                        }
+                    }
+                    if !app.session_is(id) {
+                        break; // Disconnect came meanwhile
+                    }
+                }
+                let paired = pair(&*app.net, &ip, &addr);
+                let path = if matches!(paired, Ok(true)) { app.path_of(&ip) } else { (false, None) };
+                g = app.session.lock().unwrap();
+                let Some(s) = g.as_mut().filter(|s| s.id == id) else { break };
+                s.busy = false;
+                s.own = false;
+                let started = match paired {
+                    Ok(true) => start(s, path),
+                    Ok(false) => Err("couldn't pair with that PC".to_string()),
+                    Err(e) => Err(e),
+                };
+                if started.is_ok() {
+                    if s.ctl.is_none() {
+                        s.stage = None; // stock Moonlight reports no stages: nothing else would clear it
+                    }
+                    let bundled = s.ctl.as_ref().is_some_and(|c| c.piped());
+                    drop(g);
+                    if MAC && bundled {
+                        if let Some(mut o) = app.overlay.lock().unwrap().take() {
+                            let _ = o.kill(); // the bundled Moonlight draws its own toolbar
+                        }
+                    }
+                    continue;
+                }
+                if let Err(e) = started {
+                    app.toast(&moonlight_failed(&e));
+                }
+                app.end_session(g);
+                break;
+            }
+            if exit.is_none() {
+                continue;
+            }
+            if s.own && s.launched && !s.ended && !s.errored {
+                // the client's stderr reader can lag behind its exit: let a last "error" or "ended" line arrive before deciding it was killed
+                drop(g);
+                std::thread::sleep(Duration::from_millis(200));
+                g = app.session.lock().unwrap();
+            }
+            let Some(s) = g.as_mut().filter(|s| s.id == id) else { break };
+            if s.busy || s.child.try_wait().ok().flatten().is_none() {
+                continue; // a reconnect or screen switch took over during the pause: this exit is not the stream's end (the pause runs once per exit)
+            }
+            let killed = !s.errored; // before the respawn below resets it: a client that errored has done its own quit (and sends none when the host ended the stream)
             if let Some(wait) = moonlight::reconnect_delay(s.errored, s.tries) {
                 s.tries += 1;
                 s.errored = false;
@@ -1835,17 +2045,35 @@ impl App {
                     continue;
                 }
             }
-            *g = None;
-            drop(g);
-            app.net.disconnect();
-            app.emit("stream-ended", ()); // the toolbar window closes itself on this
-            app.emit("session-changed", ());
-            app.sync_tray_session();
+            // a client that started the host's session and was killed (no "stream ended", no "error") never quit it: do that now, as End does
+            if killed && g.as_ref().is_some_and(|s| s.own && s.launched && !s.ended) {
+                let addr = moonlight::addr(&g.as_ref().map(|s| s.addr.clone()).unwrap_or_default());
+                let _ending = app.ending_hosts.begin(); // held until the quit is done: a Play started meanwhile waits
+                *g = None;
+                drop(g);
+                app.session_over(); // back to the device list at once
+                quit(&addr);
+                app.disconnect_if_idle();
+                break;
+            }
+            app.end_session(g);
             break;
-        });
+        }
+    }
+
+    /// The stream is over: drop the session and tell the UI.
+    fn end_session(self: &Arc<Self>, mut g: std::sync::MutexGuard<'_, Option<Session>>) {
+        *g = None;
+        drop(g);
+        self.net.disconnect();
+        self.session_over();
+    }
+
+    /// The session is already out of the slot: tell the UI.
+    fn session_over(self: &Arc<Self>) {
+        self.emit("stream-ended", ()); // the toolbar window closes itself on this
         self.emit("session-changed", ());
         self.sync_tray_session();
-        Ok(json!({"ok": true, "error": null}))
     }
 
     // --- toolbar ---
@@ -1892,7 +2120,9 @@ impl App {
             let full = quality::bitrate_kbps(s.opts.size.0, s.opts.size.1, s.opts.fps, direct, &s.opts.quality);
             quality::set_cap((0..s.tries).fold(full, |k, _| quality::halve(k)));
         }
-        (s.child, s.ctl) = moonlight::stream(&s.addr, &s.opts, direct, self.line_handler(s.id)).map_err(err)?;
+        (s.child, s.ctl) = moonlight::stream(&s.addr, &s.opts, direct, s.own, self.line_handler(s.id)).map_err(err)?;
+        s.ended = false;
+        s.launched = false; // the new client says it again
         Ok(())
     }
 
@@ -1935,7 +2165,8 @@ impl App {
         let slot = s.screens.iter().position(|x| x.id == id).filter(|n| *n < 12);
         if let (Some(cur), Some(n)) = (cur, slot) {
             // older hosts (no /screen) can only switch live, whatever the size
-            if cur.id != id && ((cur.w, cur.h) == (screen.w, screen.h) || screens::live_only(&id)) {
+            // solclient has no live switch: same-size screens restart it through /screen like the others
+            if cur.id != id && !s.own && ((cur.w, cur.h) == (screen.w, screen.h) || screens::live_only(&id)) {
                 match s.ctl.as_mut() {
                     Some(c) => c.send(&format!("screen {}", n + 1))?,
                     None => moonlight::send_combo(s.child.id(), &format!("f{}", n + 1))?,
@@ -2012,14 +2243,62 @@ impl App {
     }
 
     pub fn toolbar_end(self: &Arc<Self>) -> R {
+        self.end_with(Arc::new(quit_own))
+    }
+
+    /// `quit` ends a solclient session on the host (called with the target address, only for a session that uses it).
+    fn end_with(self: &Arc<Self>, quit: Arc<dyn Fn(&str) + Send + Sync>) -> R {
         self.cancels.fetch_add(1, Ordering::SeqCst);
-        if let Some(mut s) = self.session.lock().unwrap().take() {
-            let _ = s.child.kill();
-            self.net.disconnect();
+        let mut ending = Some(self.ending.lock().unwrap_or_else(std::sync::PoisonError::into_inner)); // a Play started meanwhile waits (see play)
+        let mut g = self.session.lock().unwrap();
+        let old = g.take();
+        match old {
+            Some(mut s) if s.own => {
+                // a client that already exited ended its own host session; only one we kill gets a quit
+                // a child that looks gone but never said "stream ended" or "error" was killed (the watcher has not noticed yet): its host session runs
+                let running = s.child.try_wait().ok().flatten().is_none() || s.quit_pending || (s.launched && !s.ended && !s.errored);
+                let _ = s.child.kill();
+                drop(g);
+                ending = None; // the quit (up to QUIT_LIMIT) runs in the background: any Play waits for it (one forwarder serves every host)
+                if running {
+                    let addr = moonlight::addr(&s.addr);
+                    self.end_in_background(move || quit(&addr));
+                } else {
+                    self.net.disconnect();
+                }
+            }
+            Some(mut s) => {
+                // Moonlight: the session lock stays held through net.disconnect, as it always did
+                let _ = s.child.kill();
+                self.net.disconnect();
+                drop(g);
+            }
+            None => drop(g),
         }
+        drop(ending);
         self.emit("session-changed", ());
         self.sync_tray_session();
         Ok(json!({"ok": true}))
+    }
+
+    /// Runs `work` (a solclient quit or waiting for its client) for the session that just left the UI, then closes the
+    /// forwarding unless something else uses it by then. Every Play waits for all of this (see play): the helper has one
+    /// forwarder for all hosts. The guard is dropped after the disconnect, and also if `work` panics.
+    fn end_in_background(self: &Arc<Self>, work: impl FnOnce() + Send + 'static) {
+        let done = self.ending_hosts.begin();
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let _done = done;
+            work();
+            app.disconnect_if_idle();
+        });
+    }
+
+    /// Closes the forwarding unless a session or a Play uses it.
+    fn disconnect_if_idle(&self) {
+        if self.session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none() && self.connecting.load(Ordering::SeqCst) == 0 {
+            self.net.disconnect();
+        }
     }
 
     /// The stream this device is playing right now, if any: {ip, name, screen (1-based)}.
@@ -2156,6 +2435,7 @@ commands! {
     choose_inbox();
     set_open_links(enabled: bool);
     set_beta_updates(enabled: bool);
+    set_experimental_client(on: bool);
     set_language(lang: String);
     set_theme(theme: String);
     wallpaper(ip: String);
@@ -2264,9 +2544,294 @@ mod tests {
         }
     }
 
+    /// A session whose client is a stand-in process (Windows: no host, window or sound).
+    #[cfg(windows)]
+    fn fake_session(id: u64, own: bool, streamed: bool, child: &[&str]) -> Session {
+        let child = Command::new(child[0]).args(&child[1..]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let opts = Opts { quality: "auto".into(), display_mode: "windowed".into(), reverse_scroll: false, hdr: false, size: (1280, 720), fps: 60, alt_tab_vk: None };
+        Session {
+            id, ip: "100.1.1.1".into(), addr: "[::1]".into(), name: "pc".into(), os: "windows".into(), screens: vec![], current_screen: String::new(), opts, child,
+            ctl: Some(moonlight::Ctl { stdin: None, connected: Arc::default() }), stage: None, gaming: false, errored: false, tries: 0, streamed,
+            shared: false, busy: false, quit_pending: false, ended: false, launched: true, own,
+        }
+    }
+
+    #[cfg(windows)]
+    const EXIT_1: [&str; 3] = ["cmd", "/C", "exit 1"];
+    #[cfg(windows)]
+    const EXIT_0: [&str; 3] = ["cmd", "/C", "exit 0"];
+    #[cfg(windows)]
+    const RUNS_LONG: [&str; 4] = ["ping", "-n", "20", "127.0.0.1"];
+
+    /// An App with no saved settings: tests never read or write the owner's real config (`App::new` would load it).
+    fn test_app() -> Arc<App> {
+        App::with_cfg(Arc::new(crate::net::Stub("no helper".into())), Cfg::new())
+    }
+
+    /// Empties the session and stops its stand-in process when dropped, also when an assert fails.
+    #[cfg(windows)]
+    struct Reap(Arc<App>);
+
+    #[cfg(windows)]
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let old = self.0.session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            if let Some(mut s) = old {
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    #[cfg(windows)]
+    fn say(log: &Log, what: impl Into<String>) {
+        log.lock().unwrap().push(what.into());
+    }
+
+    #[cfg(windows)]
+    fn quit_line() -> String {
+        format!("quit {}", moonlight::addr("[::1]"))
+    }
+
+    /// Runs the watcher until it ends the session, Moonlight's pairing answering `pair` and its start failing.
+    /// What it called, in order, and whether the session was ended.
+    #[cfg(windows)]
+    fn watched(own: bool, streamed: bool, child: &[&str], age: u64, pair: Result<bool, String>) -> (Vec<String>, bool) {
+        let app = test_app();
+        let _reap = Reap(app.clone());
+        *app.session.lock().unwrap() = Some(fake_session(1, own, streamed, child));
+        let log: Log = Arc::default();
+        let opened = Instant::now().checked_sub(Duration::from_secs(age)).unwrap();
+        app.watch_session(1, opened,
+            &|_net, _ip, _addr| { say(&log, "pair"); pair.clone() },
+            &|target| say(&log, format!("quit {target}")),
+            &|_s, _path| { say(&log, "start"); Err("boom".into()) });
+        let ended = app.session.lock().unwrap().is_none();
+        let calls = log.lock().unwrap().clone();
+        (calls, ended)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn solclient_that_exits_before_a_picture_falls_back_once() {
+        // it ended its host session itself: no quit. Moonlight is paired; it cannot be here, so the session ends: never a second try
+        assert_eq!(watched(true, false, &EXIT_1, 0, Ok(false)), (["pair".to_string()].to_vec(), true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn solclient_with_no_picture_in_time_falls_back() {
+        assert_eq!(watched(true, false, &RUNS_LONG, 46, Err("x".into())), ([quit_line(), "pair".into()].to_vec(), true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_moonlight_start_ends_the_session() {
+        assert_eq!(watched(true, false, &EXIT_1, 0, Ok(true)), (["pair".to_string(), "start".into()].to_vec(), true));
+        assert_eq!(moonlight_failed("boom"), "Couldn't start Moonlight either: boom");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_client_gone_without_stream_ended_ends_the_session_with_a_quit_but_no_moonlight() {
+        // launched (fake_session) and no "stream ended" line: it died before quitting, so the host's session is quit here
+        assert_eq!(watched(true, true, &EXIT_0, 100, Ok(true)), ([quit_line()].to_vec(), true));
+        assert_eq!(watched(true, false, &EXIT_0, 1, Ok(true)), ([quit_line()].to_vec(), true)); // no fallback
+        assert_eq!(watched(false, false, &EXIT_1, 1, Ok(true)), (vec![], true)); // a Moonlight stream never takes this path
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_gone_client_that_never_launched_is_not_quit_and_the_quit_holds_every_play() {
+        let app = test_app();
+        let _reap = Reap(app.clone());
+        let mut s = fake_session(1, true, true, &EXIT_0);
+        s.launched = false;
+        *app.session.lock().unwrap() = Some(s);
+        app.watch_session(1, Instant::now(), &|_, _, _| Ok(false), &|_| panic!("no session was started on the host"), &|_, _| Err("no".into()));
+        assert!(app.session.lock().unwrap().is_none());
+        // an "error" line before the exit (reconnects used up): the client did its own quit, the app sends none
+        let mut s = fake_session(3, true, true, &EXIT_1);
+        s.errored = true;
+        s.tries = moonlight::RECONNECTS;
+        *app.session.lock().unwrap() = Some(s);
+        app.watch_session(3, Instant::now(), &|_, _, _| Ok(false), &|_| panic!("the client ended with an error: it quit by itself"), &|_, _| Err("no".into()));
+        assert!(app.session.lock().unwrap().is_none());
+        *app.session.lock().unwrap() = Some(fake_session(2, true, true, &EXIT_0));
+        app.watch_session(2, Instant::now(), &|_, _, _| Ok(false), &|_| {
+            assert!(app.session.lock().unwrap().is_none(), "the UI is released before the quit runs");
+            assert!(app.ending_hosts.pending(), "a Play must wait while the quit runs");
+        }, &|_, _| Err("no".into()));
+        assert!(!app.ending_hosts.pending(), "free after the quit");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_quit_holds_ending_and_a_disconnect_during_it_stops_the_fallback() {
+        for end_during_quit in [false, true] {
+            let app = test_app();
+            let _reap = Reap(app.clone());
+            *app.session.lock().unwrap() = Some(fake_session(1, true, false, &RUNS_LONG));
+            let log: Log = Arc::default();
+            let opened = Instant::now().checked_sub(Duration::from_secs(46)).unwrap();
+            app.watch_session(1, opened,
+                &|_net, _ip, _addr| { say(&log, "pair"); Ok(false) },
+                &|_target| {
+                    say(&log, "quit");
+                    assert!(app.ending_hosts.pending(), "a Play must wait while the quit runs");
+                    if end_during_quit {
+                        let old = app.session.lock().unwrap().take(); // Disconnect
+                        let _ = old.map(|mut s| s.child.kill());
+                    }
+                },
+                &|_s, _path| { say(&log, "start"); Err("boom".into()) });
+            assert!(!app.ending_hosts.pending(), "free after the quit");
+            let want: &[&str] = if end_during_quit { &["quit"] } else { &["quit", "pair"] };
+            assert_eq!(*log.lock().unwrap(), want, "end_during_quit {end_during_quit}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_working_fallback_keeps_the_session_on_moonlight() {
+        let app = test_app();
+        let _reap = Reap(app.clone());
+        let mut s = fake_session(1, true, false, &RUNS_LONG);
+        s.stage = Some("Opening the stream".into());
+        *app.session.lock().unwrap() = Some(s);
+        let log: Log = Arc::default();
+        let (a, l) = (app.clone(), log.clone());
+        let watcher = std::thread::spawn(move || {
+            let opened = Instant::now().checked_sub(Duration::from_secs(46)).unwrap();
+            a.watch_session(1, opened,
+                &|_net, _ip, _addr| { say(&l, "pair"); Ok(true) },
+                &|target| say(&l, format!("quit {target}")),
+                &|s, _path| {
+                    say(&l, "start");
+                    s.child = Command::new("ping").args(["-n", "20", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+                    s.ctl = None; // like a stock Moonlight, which reports no stages
+                    Ok(())
+                });
+        });
+        let end = Instant::now() + Duration::from_secs(10);
+        while !log.lock().unwrap().iter().any(|l| l == "start") && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        {
+            let g = app.session.lock().unwrap(); // the watcher holds it while it starts Moonlight
+            let s = g.as_ref().expect("the session goes on");
+            assert!(!s.own && !s.busy && s.stage.is_none(), "own {} busy {} stage {:?}", s.own, s.busy, s.stage);
+        }
+        assert_eq!(*log.lock().unwrap(), [quit_line(), "pair".into(), "start".into()]); // each once
+        drop(_reap); // ends the session: the watcher stops on its next turn
+        watcher.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disconnect_quits_solclients_host_session_only_for_a_running_solclient() {
+        let run = |own: bool, child: &[&str], exited: bool, pending: bool, ended: bool, errored: bool| {
+            let app = test_app();
+            let _reap = Reap(app.clone());
+            let mut s = fake_session(1, own, true, child);
+            if exited {
+                s.child.wait().unwrap();
+            }
+            s.quit_pending = pending;
+            s.ended = ended; // a client that left by itself said "stream ended" (or "error") first; one that was killed did not
+            s.errored = errored;
+            *app.session.lock().unwrap() = Some(s);
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let a = asked.clone();
+            app.end_with(Arc::new(move |t| a.lock().unwrap().push(t.to_string()))).unwrap();
+            assert!(app.session.lock().unwrap().is_none());
+            assert!(app.ending.try_lock().is_ok(), "released at once: a Play waits for the background quit, not for this lock");
+            app.ending_hosts.wait(Duration::from_secs(10)); // the quit runs on a thread
+            let asked = asked.lock().unwrap().clone();
+            asked
+        };
+        assert_eq!(run(true, &RUNS_LONG, false, false, false, false), [moonlight::addr("[::1]")]); // one quit for the client we killed
+        assert!(run(true, &EXIT_1, true, false, true, false).is_empty()); // it had already ended its own session ("stream ended")
+        assert!(run(true, &EXIT_1, true, false, false, true).is_empty()); // it exited after an "error" line: it did its own quit
+        assert_eq!(run(true, &EXIT_1, true, true, false, false), [moonlight::addr("[::1]")]); // the watcher killed it a moment ago: its host session still runs
+        assert_eq!(run(true, &EXIT_1, true, false, false, false), [moonlight::addr("[::1]")]); // End within a second of an outside kill: the watcher has not seen it
+        assert!(run(false, &RUNS_LONG, false, true, false, false).is_empty()); // Moonlight
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_fallback_quits_only_a_session_the_client_started_and_waits_for_that_quit() {
+        for launched in [false, true] {
+            let app = test_app();
+            let _reap = Reap(app.clone());
+            let mut s = fake_session(1, true, false, &RUNS_LONG);
+            s.launched = launched;
+            *app.session.lock().unwrap() = Some(s);
+            let log: Log = Arc::default();
+            let l = log.clone();
+            let opened = Instant::now().checked_sub(Duration::from_secs(46)).unwrap();
+            let t = Instant::now();
+            app.watch_session(1, opened,
+                &|_net, _ip, _addr| { say(&log, "pair"); Ok(false) },
+                &|_target| { say(&l, "quit"); std::thread::sleep(Duration::from_secs(1)); say(&l, "quit done") },
+                &|_s, _path| Err("boom".into()));
+            let want: &[&str] = if launched { &["quit", "quit done", "pair"] } else { &["pair"] }; // Moonlight starts after the quit, never beside it
+            assert_eq!(*log.lock().unwrap(), want, "launched {launched}");
+            assert!(launched || t.elapsed() < Duration::from_secs(3), "no session on the host: no quit, no wait");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn end_and_the_clients_ended_line_return_to_the_list_at_once_and_every_play_waits() {
+        let app = test_app();
+        let _reap = Reap(app.clone());
+        // End: the quit takes 2 s in the background
+        *app.session.lock().unwrap() = Some(fake_session(1, true, true, &RUNS_LONG));
+        let t = Instant::now();
+        app.end_with(Arc::new(|_| std::thread::sleep(Duration::from_secs(2)))).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(1) && app.session.lock().unwrap().is_none(), "End must not wait for the quit");
+        assert!(app.ending_hosts.pending(), "a Play (to any host: one forwarder) waits while the quit runs");
+        app.ending_hosts.wait(Duration::from_secs(10));
+        assert!(!app.ending_hosts.pending());
+        // the client's "stream ended" line: the watcher lets go while the client (2 s more) is still running
+        let mut s = fake_session(2, true, true, &["ping", "-n", "3", "127.0.0.1"]);
+        s.ended = true;
+        *app.session.lock().unwrap() = Some(s);
+        let t = Instant::now();
+        app.watch_session(2, Instant::now(), &|_, _, _| Ok(false), &|_| panic!("the client finishes its own quit"), &|_, _| Err("no".into()));
+        assert!(t.elapsed() < Duration::from_secs(3) && app.session.lock().unwrap().is_none(), "back to the list at once");
+        assert!(app.ending_hosts.pending(), "a Play waits for the client to finish");
+        app.ending_hosts.wait(Duration::from_secs(10));
+        assert!(!app.ending_hosts.pending());
+    }
+
+    #[test]
+    fn the_client_cannot_be_switched_during_a_stream_or_a_play() {
+        // pure: nothing here can reach the settings file
+        assert!(!switch_blocked(false, 0));
+        assert!(switch_blocked(true, 0) && switch_blocked(false, 1) && switch_blocked(true, 2));
+        assert_eq!(DISCONNECT_FIRST, "Disconnect first.");
+    }
+
+    #[test]
+    fn a_play_is_counted_even_when_it_panics() {
+        let n = AtomicU64::new(0);
+        n.fetch_add(1, Ordering::SeqCst);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _busy = Busy(&n);
+            panic!("play failed");
+        }));
+        assert!(r.is_err());
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn waker_states_never_block_hosts() {
-        let app = App::new(Arc::new(SlowUdp));
+        let app = App::with_cfg(Arc::new(SlowUdp), Cfg::new());
         let t = Instant::now();
         assert!(app.waker_states_cached("100.1.1.9").is_empty());
         assert!(app.waker_states_cached("100.1.1.9").is_empty()); // single-flight: the second call doesn't wait either
@@ -2311,7 +2876,7 @@ bad line
 
     #[test]
     fn agent_mode_self_calls_go_through_phone_approvals() {
-        let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
+        let app = test_app();
         {
             let mut c = app.cfg.lock().unwrap(); // in memory only, never saved
             for k in ["agent_mode", "ai_control", "ai_shell"] {
@@ -2335,7 +2900,7 @@ bad line
 
     #[test]
     fn cancel_holds_even_when_it_lands_before_its_connect() {
-        let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
+        let app = test_app();
         app.disconnect(Some(5)).unwrap();
         let start = app.cancels.load(Ordering::SeqCst); // play 5 reads its baseline only now
         assert!(app.cancelled_since(start, Some(5)));
@@ -2352,7 +2917,7 @@ bad line
 
     #[test]
     fn toolbar_endpoint_needs_its_token_and_reports_no_stream() {
-        let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
+        let app = test_app();
         let (port, token) = app.ctl_start();
         let post = |tok: &str, path: &str| {
             let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();

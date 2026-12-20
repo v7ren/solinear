@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Sat, 19 Dec 2026 20:20:00 +0800
+Subject: [PATCH] Quit (/cancel, the terminate app) ends only what the asking
+ client owns, never another device's session
+
+GameStream /cancel terminated every stream session and the running app, whoever asked, and so
+did a launch of the "terminate" app. On a host that several devices share, one device's quit
+ended another device's session.
+
+The running app now has an owner: the client that attached to it last (launched or resumed it;
+the host's own id for a launch from the web UI). Both quits ask may_end_running():
+- the caller is the owner or has a session (live or just stopped), and no other client has a
+  live session or a launch/resume waiting for its handshake: sessions and app end, as before;
+- the caller has a session and other clients have one too: /cancel ends only the caller's
+  session(s), the app keeps running; the "terminate" app is refused;
+- otherwise (another client streams or is attaching, or another paired client is the owner):
+  nothing ends; the answer is status 599 with cancel=0 (the code Moonlight clients use
+  themselves for "started by another device"; every client treats a status other than 200 as a
+  failed quit);
+- nothing running: as before.
+The host itself, no owner and an owner that is no longer paired count as nobody. A client
+without a uuid is never taken for another one, and terminate_sessions_of() ends nothing for an
+empty uuid. A full quit also drops the caller's own launch that has not connected yet.
+
+The web UI's close and the host's own termination paths are unchanged.
+---
+ src/nvhttp.cpp  | 71 ++++++++++++++++++++++++++++++++++++++++
+ src/process.cpp |  2 ++
+ src/process.h   |  2 ++
+ src/rtsp.cpp    | 25 +++++++++++++++++++++++--
+ src/rtsp.h      | 17 +++++++++++++++++
+ 5 files changed, 115 insertions(+), 2 deletions(-)
+
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 648ad40..ff31b0c 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1146,6 +1146,46 @@ namespace nvhttp {
+ 
+   }
+ 
++  enum class quit_e {
++    nothing,  ///< The running session belongs to another client
++    own_sessions,  ///< Other clients stream too: only the asking client's sessions
++    all  ///< Sessions and app, as a quit always did
++  };
++
++  /**
++   * @brief What a quit from this client may end: only what it owns, never another device's session on a shared host.
++   */
++  quit_e may_end_running(const crypto::named_cert_t &cert) {
++    const std::string me = cert.uuid;
++    // Clients without a uuid are never the same client
++    const auto is_me = [&me](const std::string &uuid) {
++      return !me.empty() && uuid == me;
++    };
++
++    // Taken before the stopped sessions are dropped: one of the caller's that has just stopped is still the caller's
++    const auto sessions = rtsp_stream::get_all_session_uuids();
++    rtsp_stream::session_count();
++    const auto live = rtsp_stream::get_all_session_uuids();
++    const auto pending = rtsp_stream::pending_launch_uuid();
++
++    const bool mine = std::any_of(sessions.begin(), sessions.end(), is_me);
++    const bool others = !std::all_of(live.begin(), live.end(), is_me) || (pending && !is_me(*pending));
++    if (others) {
++      return mine ? quit_e::own_sessions : quit_e::nothing;
++    }
++    if (mine || proc::proc.running() <= 0) {
++      return quit_e::all;
++    }
++
++    // Nobody streams: the app is its last client's. The host itself (web UI), no owner and an unpaired owner are nobody's.
++    const std::string owner = proc::proc.owner_uuid;
++    const auto &devices = client_root.named_devices;
++    const bool paired = std::any_of(devices.begin(), devices.end(), [&owner](const p_named_cert_t &device) {
++      return device->uuid == owner;
++    });
++    return !owner.empty() && !is_me(owner) && owner != http::unique_id && paired ? quit_e::nothing : quit_e::all;
++  }
++
+   void launch(bool &host_audio, resp_https_t response, req_https_t request) {
+     print_req<SunshineHTTPS>(request);
+ 
+@@ -1210,6 +1250,15 @@ namespace nvhttp {
+         (config::input.enable_input_only_mode && appid == proc::terminate_app_id)
+         || appuuid_str == TERMINATE_APP_UUID
+       ) {
++        if (may_end_running(*named_cert_p) != quit_e::all) {
++          tree.put("root.resume", 0);
++          tree.put("root.<xmlattr>.status_code", 599);
++          tree.put("root.<xmlattr>.status_message", "The running session belongs to another device, nothing was ended");
++
++          return;
++        }
++
++        rtsp_stream::pending_launch_drop(named_cert_p->uuid);
+         proc::proc.terminate();
+ 
+         tree.put("root.resume", 0);
+@@ -1332,6 +1381,7 @@ namespace nvhttp {
+     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme + net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' + std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
+     tree.put("root.gamesession", 1);
+ 
++    proc::proc.owner_uuid = launch_session->unique_id;
+     rtsp_stream::launch_session_raise(launch_session);
+   }
+ 
+@@ -1431,6 +1481,7 @@ namespace nvhttp {
+     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme + net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' + std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
+     tree.put("root.resume", 1);
+ 
++    proc::proc.owner_uuid = launch_session->unique_id;
+     rtsp_stream::launch_session_raise(launch_session);
+ 
+ #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+@@ -1461,9 +1512,29 @@ namespace nvhttp {
+       return;
+     }
+ 
++    const auto end = may_end_running(*named_cert_p);
++    if (end == quit_e::nothing) {
++      BOOST_LOG(info) << "CancelApp from [" << named_cert_p->name << "] ended nothing: the running session belongs to another client";
++
++      tree.put("root.cancel", 0);
++      // 599 is the code Moonlight clients use themselves for "the game was started by another device"
++      tree.put("root.<xmlattr>.status_code", 599);
++      tree.put("root.<xmlattr>.status_message", "The running session belongs to another device, nothing was ended");
++
++      return;
++    }
++
+     tree.put("root.cancel", 1);
+     tree.put("root.<xmlattr>.status_code", 200);
+ 
++    if (end == quit_e::own_sessions) {
++      // Other clients stream the app too: it keeps running for them
++      rtsp_stream::terminate_sessions_of(named_cert_p->uuid);
++      return;
++    }
++
++    // The caller's own launch or resume that has not connected yet must not connect after the quit
++    rtsp_stream::pending_launch_drop(named_cert_p->uuid);
+     rtsp_stream::terminate_sessions();
+ 
+     if (proc::proc.running() > 0) {
+diff --git a/src/process.cpp b/src/process.cpp
+index b8b970b..7bd2b9f 100644
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -188,6 +188,7 @@ namespace proc {
+     _app_id = util::from_view(app.id);
+     _app_name = app.name;
+     _launch_session = launch_session;
++    owner_uuid = launch_session->unique_id;
+     allow_client_commands = app.allow_client_commands;
+ 
+     uint32_t client_width = launch_session->width ? launch_session->width : 1920;
+@@ -801,6 +802,7 @@ namespace proc {
+     initial_display.clear();
+     mode_changed_display.clear();
+     _launch_session.reset();
++    owner_uuid.clear();
+     virtual_display = false;
+     allow_client_commands = false;
+ 
+diff --git a/src/process.h b/src/process.h
+index 2f52d7f..c3737f9 100644
+--- a/src/process.h
++++ b/src/process.h
+@@ -110,6 +110,8 @@ namespace proc {
+     bool initial_hdr = false;
+     bool virtual_display = false;
+     bool allow_client_commands = false;
++    // The client that attached to the running app last (launched or resumed it); the host's own id for a web UI launch
++    std::string owner_uuid;
+ 
+     proc_t(
+       boost::process::v1::environment &&env,
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index c81687d..d817375 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -545,12 +545,13 @@ namespace rtsp_stream {
+      * clear(false);
+      * @examples_end
+      */
+-    void clear(bool all = true) {
++    void clear(bool all = true, const std::string_view &uuid = {}) {
+       auto lg = _session_slots.lock();
+ 
+       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
+         auto &slot = *(*i);
+-        if (all || stream::session::state(slot) == stream::session::state_e::STOPPING) {
++        // With a uuid, `all` means all sessions of that client
++        if ((all && (uuid.empty() || stream::session::uuid_match(slot, uuid))) || stream::session::state(slot) == stream::session::state_e::STOPPING) {
+           stream::session::stop(slot);
+           stream::session::join(slot);
+ 
+@@ -668,6 +669,26 @@ namespace rtsp_stream {
+     server.clear(true);
+   }
+ 
++  void terminate_sessions_of(const std::string_view &uuid) {
++    // An empty uuid would mean every session to clear()
++    if (!uuid.empty()) {
++      server.clear(true, uuid);
++    }
++  }
++
++  std::optional<std::string> pending_launch_uuid() {
++    auto pending = server.launch_event.view(0s);
++    return pending ? std::optional<std::string> {pending->unique_id} : std::nullopt;
++  }
++
++  void pending_launch_drop(const std::string_view &uuid) {
++    auto pending = server.launch_event.view(0s);
++    if (pending && !uuid.empty() && pending->unique_id == uuid) {
++      // Its timer is left alone: it pops nothing, and the next launch arms it again
++      server.launch_event.pop(0s);
++    }
++  }
++
+   int send(tcp::socket &sock, const std::string_view &sv) {
+     std::size_t bytes_send = 0;
+ 
+diff --git a/src/rtsp.h b/src/rtsp.h
+index c426bd9..d6a4ce4 100644
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -8,6 +8,8 @@
+ #include <atomic>
+ #include <memory>
+ #include <list>
++#include <optional>
++#include <string>
+ 
+ // local includes
+ #include "crypto.h"
+@@ -88,6 +90,21 @@ namespace rtsp_stream {
+    */
+   void terminate_sessions();
+ 
++  /**
++   * @brief Terminates the running streaming sessions of one client; none for an empty uuid.
++   */
++  void terminate_sessions_of(const std::string_view &uuid);
++
++  /**
++   * @brief The client whose launch or resume still waits for its RTSP handshake, if any.
++   */
++  std::optional<std::string> pending_launch_uuid();
++
++  /**
++   * @brief Drops the waiting launch or resume of the client `uuid`, so a late handshake cannot connect.
++   */
++  void pending_launch_drop(const std::string_view &uuid);
++
+   /**
+    * @brief Runs the RTSP server loop.
+    */
+-- 
+2.51.1.windows.1
+

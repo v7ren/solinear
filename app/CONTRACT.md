@@ -63,6 +63,8 @@ Same JSON bodies and status codes as `solinear/host.py` `make_handler` (400 bad 
 New: `POST /screen {"id": "\\\\.\\DISPLAY2"}` -> sets `output_name` in sunshine.conf and restarts Apollo if it
 changed -> `{"status": true, "restarted": bool}`. `/info.screens[].id` is the Apollo `output_name`
 (Windows `\\.\DISPLAYn` as printed by `bin/apollo/tools/dxgi-info.exe`; Mac: CGDirectDisplayID).
+On Windows the host writes that screen's device_id GUID (from the last display list in apollo.log) as
+`output_name` in sunshine.conf, because Apollo matches the GUID, not the name; no GUID known: the name.
 
 The owner check: the caller's Tailscale login must equal the host's own login (case-insensitive). The agent
 listens on `127.0.0.1:57980` only; the helper's tailnet proxy sets `X-Solinear-Login` and `X-Solinear-Secret`, and
@@ -73,6 +75,12 @@ those live with Ctrl+Alt+Shift+F<n+1> once Moonlight's log shows the first video
 
 Moonlight runs with its own portable folder (`<data dir>/moonlight`), `mdns=false`, and learned host
 addresses cleared before each run, so it streams through the helper's `[::1]` forwarder.
+
+Experimental, off by default (Settings, next to Beta updates): config key `experimental_solclient` (bool, in the settings object) is set with the command `set_experimental_client` `{ on }`. When on, pairing, the paired check and streaming use Solinear's own client (solclient) instead of Moonlight, with its identity in `<data dir>/solclient`; it is paired with the host as `<hostname> solclient`, so it and Moonlight do not un-pair each other.
+The hidden key `experimental_client` only overrides the path of the binary (unset or `bundled` = the one shipped with the app: `bin/solclient/solclient.exe` on Windows, `Contents/MacOS/solclient` on the Mac). The hidden key `experimental_client_input` (default `true`) set to `false` starts the client view-only.
+`experimental_client_args` (hidden, lab only): an array of strings appended to solclient's `play` arguments (for example `["--mute","--volume","0","--monitor","secondary"]` for muted test runs); ignored in Moonlight mode.
+Fallback, per Play: binary missing, pairing failed, a non-zero exit, or no first picture within 45 s -> Moonlight for that Play, with a toast; the next Play tries solclient again. It ignores HDR, reverse scroll, the audio picks, frame pacing and the Alt+Tab remap. End, Esc and closing the window return to the device list at once (solclient prints `stream ended` once its window is closed; its host quit, ~11 s, finishes in the background); any Play waits for it, whatever the host, because the helper has one forwarder ("Ending the previous session…"). solclient also prints `session started` once the host runs its session; a fallback to Moonlight quits only then, and waits for that quit. No host API changed.
+Its toolbar can't yet do fullscreen, stats, gaming mode or a live screen switch (they answer with an error).
 
 ## Ports
 Apollo base 57989 (HTTPS 57984, web 57990, RTSP 58010 TCP; video 57998, control 57999, audio 58000 UDP).
@@ -299,7 +307,7 @@ expired, `Hooks::guest`) may call only `guests::allowed`: `POST /pair`, `/cancel
 do that": `/ai/*` (even with AI control on), run/jobs, `/input` (phone controller), `/action` (lock, sign out,
 restart, shutdown, sleep, update, ...), `/keys`, `/screen`, hot corners. Anyone else: 403 as before (except `POST /pair-code`, below). A guest's
 `/session` ignores `blackout` and `lock` (the host's own settings apply). `/pair` names the device
-`guest:<login> / <device>` (device = `X-Solinear-Device`), the server's certificate name that carries the guest's
+`guest:<login> / <device>` (device = `X-Solinear-Device`, cut to 40 characters), plus ` solclient` when the body's `name` ends with ` solclient` (solclient's pairing name, so its pairing and Moonlight's are two certificates). Only that suffix is taken from the body; login and device are the host's own. That name is the server's certificate name and carries the guest's
 permissions. A guest's `/cancel` restarts the Windows server only when nobody is streaming.
 
 Ask on connect: a guest's `POST /session` is the first call of every connection (the client sends it before

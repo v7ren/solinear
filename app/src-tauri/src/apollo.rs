@@ -110,7 +110,7 @@ pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
         // a stream that ends with gaming mode still on puts them back here
         lines.push(format!(r#"global_prep_cmd = [{{"do":"/bin/sh \"{}\"","undo":"/bin/sh \"{}\""}}]"#, h(STREAM_START), h(STREAM_END)));
     }
-    let out = str_of(cfg, "output_name");
+    let out = output_name(home, str_of(cfg, "output_name"));
     if !out.is_empty() {
         lines.push(format!("output_name = {out}"));
     }
@@ -141,6 +141,34 @@ pub fn set_keys(home: &Path, cfg: &mut Cfg, client_os: &str, mac: bool) -> io::R
     cfg.insert("keys_for".into(), client_os.into());
     write_conf(home, cfg, mac)?;
     Ok(true)
+}
+
+/// What goes in sunshine.conf for a screen named `\\.\DISPLAYn`: this Apollo matches output_name against the
+/// display's device_id (a GUID), and falls back to the main screen for a name. No GUID known: the name, as before.
+/// cfg keeps the name, which the toolbar and control::target compare with the monitor list.
+fn output_name(home: &Path, name: &str) -> String {
+    let log = |f: &str| std::fs::read(home.join(f)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    // Apollo moves the last run's log to .backup when it starts, before it prints the list again
+    device_id_for(&log("apollo.log"), name).or_else(|| device_id_for(&log("apollo.log.backup"), name)).unwrap_or_else(|| name.into())
+}
+
+/// The device_id of `display_name` in the last "Currently available display devices" list Apollo printed.
+fn device_id_for(log: &str, display_name: &str) -> Option<String> {
+    if display_name.is_empty() {
+        return None; // no screen chosen; an inactive virtual display is listed with an empty name
+    }
+    let list = log.rsplit_once("Currently available display devices")?.1;
+    let list = list.split("\n]").next()?; // the list is JSON, ends at a line holding only "]"
+    let want = format!(r#""display_name": "{}""#, display_name.replace('\\', r"\\")); // the log shows JSON escapes
+    let mut id = None;
+    for l in list.lines().map(|l| l.trim().trim_end_matches(',')) {
+        if let Some(v) = l.strip_prefix(r#""device_id": ""#) {
+            id = Some(v.trim_end_matches('"'));
+        } else if l == want {
+            return id.map(String::from);
+        }
+    }
+    None
 }
 
 /// Pick which screen the server captures. True if it changed (restart needed). The caller saves cfg.
@@ -734,6 +762,39 @@ mod tests {
         assert!(conf_text(&h, &Cfg::new(), true).contains(r#"global_prep_cmd = [{"do":"/bin/sh \""#)); // display awake, hot corners back
         assert!(!conf_text(&h, &Cfg::new(), false).contains("global_prep_cmd"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("hevc_mode"));
+    }
+
+    #[test]
+    fn screen_name_maps_to_device_id_from_the_last_list() {
+        let list = |a: &str, b: &str| format!("[2026-12-20 11:18:34.448]: Info: Currently available display devices:\n[\n  {{\n    \"device_id\": \"{a}\",\n    \"display_name\": \"\\\\\\\\.\\\\DISPLAY2\",\n    \"friendly_name\": \"A\"\n  }},\n  {{\n    \"device_id\": \"{b}\",\n    \"display_name\": \"\\\\\\\\.\\\\DISPLAY1\"\n  }}\n]\n[2026-12-20 11:18:35.000]: Info: next line\n");
+        let log = list("{aaa}", "{bbb}");
+        assert_eq!(device_id_for(&log, r"\\.\DISPLAY2").as_deref(), Some("{aaa}"));
+        assert_eq!(device_id_for(&log, r"\\.\DISPLAY1").as_deref(), Some("{bbb}"));
+        assert_eq!(device_id_for(&log, r"\\.\DISPLAY3"), None);
+        let twice = format!("{log}{}", list("{ccc}", "{ddd}")); // Apollo restarted: the last list wins
+        assert_eq!(device_id_for(&twice, r"\\.\DISPLAY2").as_deref(), Some("{ccc}"));
+        assert_eq!(device_id_for("no list here", r"\\.\DISPLAY2"), None);
+        let vdd = log.replace(r#""display_name": "\\\\.\\DISPLAY1""#, r#""display_name": """#); // inactive virtual display
+        assert_eq!(device_id_for(&vdd, ""), None);
+    }
+
+    #[test]
+    fn solclient_and_moonlight_never_unpair_each_other() {
+        use crate::guests::{client_name, Guest, Perms};
+        let guest = Guest { login: "a@y.com".into(), name: "a".into(), perms: Perms { input: false, clipboard: false, files: false }, expires: None, ask: true };
+        let c = |n: &str, u: &str| json!({"name": n, "uuid": u});
+        // a guest's two pairings, from one computer
+        let (m, s) = (client_name("a@y.com", "Pixel", false), client_name("a@y.com", "Pixel", true));
+        assert_ne!(m.to_lowercase(), s.to_lowercase());
+        assert!(stale_duplicates(&[c(&m, "m"), c(&s, "s")]).is_empty());
+        assert!(stale_duplicates(&[c(&s, "s"), c(&m, "m")]).is_empty());
+        for n in [&m, &s] {
+            assert_eq!(want_perm(n, std::slice::from_ref(&guest), 0), Some(0x0700_0000), "{n}"); // the guest's picks, both
+        }
+        // an owner's devices
+        let (m, s) = ("Pixel", "Pixel solclient");
+        assert!(stale_duplicates(&[c(m, "m"), c(s, "s")]).is_empty());
+        assert_eq!((want_perm(m, &[], 0), want_perm(s, &[], 0)), (Some(PERM_ALL), Some(PERM_ALL)));
     }
 
     #[test]

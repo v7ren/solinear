@@ -502,7 +502,7 @@ const save = async () => {
 function paintSettings() {
   for (const seg of document.querySelectorAll("#page-settings .seg"))
     for (const b of seg.children) b.setAttribute("aria-pressed", String(settings[seg.dataset.key] === b.dataset.v));
-  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell", "agent_mode", "privacy_blackout", "privacy_lock", "notify_connect", "beta_updates"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
+  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell", "agent_mode", "privacy_blackout", "privacy_lock", "notify_connect", "beta_updates", "experimental_solclient"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
   $("ai_shell").disabled = !settings.ai_control;
   $("agentsFound").textContent = (settings.agents || []).length ? t("foundHere", settings.agents.join(", ")) : t("noAgent");
   $("inbox").value = settings.inbox || "";
@@ -516,6 +516,10 @@ $("beta_updates").onclick = async () => {
   paintSettings();
   if (!settings.beta_updates) toast(t("betaOffNote"));
   checkUpdate();  // the strip offers or drops the beta build right away
+};
+$("experimental_solclient").onclick = async () => {
+  try { settings = await invoke("set_experimental_client", { on: !settings.experimental_solclient }); } catch (e) { return toast(t("errSave", e)); }
+  paintSettings();
 };
 $("copyBrew").onclick = async () => {
   try { await navigator.clipboard.writeText($("brewCmd").textContent); toast(t("cmdCopied")); } catch (e) { fail(t("errCopy", e)); }

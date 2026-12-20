@@ -6,8 +6,10 @@
 # in app\src-tauri (writes the key and update.key.pub: paste the .pub line into src-tauri\update-key.pub, and the key into the
 # GitHub secret UPDATE_SIGNING_KEY for the Mac). Signing is `solinear.exe sign <key> <file>` (updater.rs sign_cli).
 # Needs Rust, Go, node (npx), the staged bin\ folders (stage-windows.ps1), and `gh` signed in for -Publish.
-param([Parameter(Mandatory)][string]$Key, [int]$Build = 0, [switch]$Publish, [switch]$Beta, [string]$Notes = '')
+param([Parameter(Mandatory)][string]$Key, [int]$Build = 0, [switch]$Publish, [switch]$Beta, [string]$Notes = '', [switch]$WithExperimentalClient)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\stage-solclient.ps1"
+Assert-SolclientReleaseOk $WithExperimentalClient # first: before anything is built, staged or published
 $repo = 'v7ren/solinear'
 $tag = if ($Beta) { 'windows-beta' } else { 'windows-build' }
 if (-not (Test-Path $Key)) { throw "no update key at $Key" }

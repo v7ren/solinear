@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Sat, 19 Dec 2026 15:30:00 +0800
+Subject: [PATCH] PIN: take the waiting response and set the name before getservercert()
+
+getservercert() erases the session when it fails (the PIN posted a second time for the same
+session, a salt that is too short). pin() then wrote the client name into the erased session
+and read its waiting response from it. It now moves the response out and sets the name first,
+so nothing of the session is used after the call; the client still gets the failure answer.
+---
+ src/nvhttp.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 3f4a8cb..648ad40 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -851,17 +851,18 @@ namespace nvhttp {
+     }
+ 
+     auto &sess = std::begin(map_id_sess)->second;
+-    getservercert(sess, tree, pin);
+-
++    // getservercert() erases the session when it fails, so pin() takes what it needs from it first.
++    auto async_response = std::move(sess.async_insert_pin.response);
+     if (!name.empty()) {
+       sess.client.name = name;
+     }
+ 
++    getservercert(sess, tree, pin);
++
+     // response to the request for pin
+     std::ostringstream data;
+     pt::write_xml(data, tree);
+ 
+-    auto &async_response = sess.async_insert_pin.response;
+     if (async_response.has_left() && async_response.left()) {
+       async_response.left()->write(data.str());
+     } else if (async_response.has_right() && async_response.right()) {
+-- 
+2.51.1.windows.1
+
