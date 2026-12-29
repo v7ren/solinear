@@ -96,6 +96,10 @@ flowchart LR
 
 從[最新版本](../../releases/latest)下載 `Solinear.apk` 並安裝，之後它會從 [android-build 發行版](../../releases/tag/android-build)自動更新。想搶先試用新功能，可以在設定裡開啟**測試版更新**（Windows 和 Mac 也有）。Android 只當用戶端：它可以串流你的 PC 和 Mac，但不能被串流。
 
+### iPhone 和 iPad（社群專案）
+
+[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) 是 [Jess Anderson](https://github.com/WindyCityJess) 以 Solinear 為基礎製作的獨立專案，可以在 iPhone 或 iPad（iOS 17 以上）上串流你的 PC 和 Mac。它不在 App Store 上，要自己簽署並安裝；使用免費的 Apple ID 時，每 7 天要重新簽署一次。步驟請見該專案的 README（英文）。這個 App 不是由我們建置或測試的，有問題請到[該專案](https://github.com/WindyCityJess/iOS-Solinear/issues)回報。
+
 ### Solinear Waker（選用）
 
 一支一直開著的 [ESP32-S3](waker/)（在 LilyGO T-Dongle-S3 上製作與測試），它會加入你的 tailnet，並喚醒它所在網路上睡眠中的電腦，讓你從任何地方都能按**喚醒**。它的螢幕會顯示每個步驟（誰發出請求、哪台電腦、送出了幾個封包）。
