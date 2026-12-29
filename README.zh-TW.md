@@ -8,7 +8,7 @@
 
 [English](README.md) · **繁體中文** · [solinear.stream](https://www.solinear.stream/zh/)
 
-**[下載最新版本](../../releases/latest)**（Windows、Mac、Android）
+**[下載最新版本](../../releases/latest)**（Windows、Mac、Android、[iOS](https://github.com/WindyCityJess/iOS-Solinear)）
 
 <img src="docs/images/devices.png" width="760" alt="Solinear 的裝置清單：每張電腦卡片顯示那台電腦自己的桌布，旁邊有播放按鈕、連線方式和延遲">
 
