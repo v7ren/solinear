@@ -137,7 +137,7 @@ The design notes are in [app/CONTRACT.md](app/CONTRACT.md).
 
 ## Status
 
-Early and moving fast. It's used daily across Windows, macOS and Android, but expect rough edges. Bug reports and pull requests are welcome.
+Early and moving fast. It's used daily across Windows, macOS and Android, but expect rough edges. Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

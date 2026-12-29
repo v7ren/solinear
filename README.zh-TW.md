@@ -137,7 +137,7 @@ claude mcp add --scope user solinear -- "C:\Program Files\Solinear\solinear.exe"
 
 ## 目前狀態
 
-還在早期，而且更新很快。它每天都在 Windows、macOS 和 Android 之間實際使用，但難免有些小問題。歡迎回報問題和提交 Pull Request。
+還在早期，而且更新很快。它每天都在 Windows、macOS 和 Android 之間實際使用，但難免有些小問題。歡迎回報問題和提交 Pull Request，請見 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。
 
 ## 授權
 
