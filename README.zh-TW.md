@@ -143,6 +143,10 @@ claude mcp add --scope user solinear -- "C:\Program Files\Solinear\solinear.exe"
 
 還在早期，而且更新很快。它每天都在 Windows、macOS 和 Android 之間實際使用，但難免有些小問題。歡迎回報問題和提交 Pull Request，請見 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。
 
+## 貢獻者
+
+- [Jess Anderson](https://github.com/WindyCityJess)：[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear)（iPhone 和 iPad 用戶端）
+
 ## 授權
 
 Solinear 是以 **GNU 通用公共授權條款第 3 版（GPL-3.0）** 發布的自由軟體，詳見 [LICENSE](LICENSE)。

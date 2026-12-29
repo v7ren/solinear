@@ -143,6 +143,10 @@ The design notes are in [app/CONTRACT.md](app/CONTRACT.md).
 
 Early and moving fast. It's used daily across Windows, macOS and Android, but expect rough edges. Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Contributors
+
+- [Jess Anderson](https://github.com/WindyCityJess): [Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) (iPhone and iPad client)
+
 ## License
 
 Solinear is free software under the **GNU General Public License v3.0**; see [LICENSE](LICENSE).
