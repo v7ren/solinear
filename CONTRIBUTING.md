@@ -20,7 +20,7 @@ Bug reports, fixes and new features are welcome. Solinear is run by one person i
 A change is easier to accept when it:
 
 - does one thing. Three features are three pull requests.
-- keeps people in charge of their own computer. Anything that shows the screen, reads files or controls the computer is off by default or asks first, and guests never get it by accident.
+- keeps people in charge of their own computer. Anything that shows the screen, reads files or controls the computer is off by default or asks first, and guests never get it by accident. The one exception is the live picture on your own devices' cards: it's on by default, with a switch to turn it off.
 - needs no server of ours. Solinear has none.
 
 ## Send a pull request
