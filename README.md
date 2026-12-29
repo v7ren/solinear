@@ -98,7 +98,7 @@ Download `Solinear.apk` from the [latest release](../../releases/latest) and ins
 
 ### iPhone and iPad (community)
 
-[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) by [Jess Anderson](https://github.com/WindyCityJess) is a separate project built on Solinear: it streams your PCs and Macs to an iPhone or iPad (iOS 17 or later). It isn't in the App Store: you sign and install it yourself, and with a free Apple ID you have to sign it again every 7 days. Its README has the steps. We don't build or test it, so please report problems with it [there](https://github.com/WindyCityJess/iOS-Solinear/issues).
+[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) by [WindyCityJess](https://github.com/WindyCityJess) is a separate project built on Solinear: it streams your PCs and Macs to an iPhone or iPad (iOS 17 or later). It isn't in the App Store: you sign and install it yourself, and with a free Apple ID you have to sign it again every 7 days. Its README has the steps. We don't build or test it, so please report problems with it [there](https://github.com/WindyCityJess/iOS-Solinear/issues).
 
 ### Solinear Waker (optional)
 
@@ -145,7 +145,7 @@ Early and moving fast. It's used daily across Windows, macOS and Android, but ex
 
 ## Contributors
 
-- [Jess Anderson](https://github.com/WindyCityJess): [Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) (iPhone and iPad client)
+- [WindyCityJess](https://github.com/WindyCityJess): [Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) (iPhone and iPad client)
 
 ## License
 

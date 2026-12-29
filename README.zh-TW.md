@@ -98,7 +98,7 @@ flowchart LR
 
 ### iPhone 和 iPad（社群專案）
 
-[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) 是 [Jess Anderson](https://github.com/WindyCityJess) 以 Solinear 為基礎製作的獨立專案，可以在 iPhone 或 iPad（iOS 17 以上）上串流你的 PC 和 Mac。它不在 App Store 上，要自己簽署並安裝；使用免費的 Apple ID 時，每 7 天要重新簽署一次。步驟請見該專案的 README（英文）。這個 App 不是由我們建置或測試的，有問題請到[該專案](https://github.com/WindyCityJess/iOS-Solinear/issues)回報。
+[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear) 是 [WindyCityJess](https://github.com/WindyCityJess) 以 Solinear 為基礎製作的獨立專案，可以在 iPhone 或 iPad（iOS 17 以上）上串流你的 PC 和 Mac。它不在 App Store 上，要自己簽署並安裝；使用免費的 Apple ID 時，每 7 天要重新簽署一次。步驟請見該專案的 README（英文）。這個 App 不是由我們建置或測試的，有問題請到[該專案](https://github.com/WindyCityJess/iOS-Solinear/issues)回報。
 
 ### Solinear Waker（選用）
 
@@ -145,7 +145,7 @@ claude mcp add --scope user solinear -- "C:\Program Files\Solinear\solinear.exe"
 
 ## 貢獻者
 
-- [Jess Anderson](https://github.com/WindyCityJess)：[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear)（iPhone 和 iPad 用戶端）
+- [WindyCityJess](https://github.com/WindyCityJess)：[Solinear for iOS](https://github.com/WindyCityJess/iOS-Solinear)（iPhone 和 iPad 用戶端）
 
 ## 授權
 
